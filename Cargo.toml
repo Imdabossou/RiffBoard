@@ -22,7 +22,7 @@ tower-http = { version = "0.7", default-features = false, features = ["fs", "com
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 yaml-rust2 = { version = "0.13", default-features = false }
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 percent-encoding = "2"
 getrandom = "0.4"
