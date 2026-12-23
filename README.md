@@ -23,7 +23,7 @@ Pick a song, plug in your guitar or bass (or play near your microphone), and pla
 
 ## Install
 
-You need Docker and your songs as [`.feedpak`](https://github.com/got-feedback/feedpak-spec) files.
+You need Docker and your songs as [`.feedpak`](docs/feedpak.md) files.
 
 ```bash
 git clone https://github.com/Imdabossou/RiffBoard.git
@@ -36,6 +36,6 @@ Then open `http://<host>:8000`. The [hosting guide](docs/guide.md) covers HTTPS,
 
 ## Licence
 
-Free and open source under the [GNU AGPL v3](LICENSE), the same licence as [fee[dB]ack](https://github.com/got-feedback/feedBack), which RiffBoard grew out of. Credit for the song format, the library and chart handling the server is based on, and the original player goes to the [fee[dB]ack contributors](https://github.com/got-feedback/feedBack/graphs/contributors). The Rubik font is under the SIL Open Font License.
+Free and open source under the [GNU AGPL v3](LICENSE), the same licence as fee[dB]ack, which RiffBoard grew out of. Credit for the song format, the library and chart handling the server is based on, and the original player goes to the fee[dB]ack contributors. The Rubik font is under the SIL Open Font License.
 
 Want to work on it? See [BUILDING.md](BUILDING.md).

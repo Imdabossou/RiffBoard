@@ -31,4 +31,4 @@ To check the detector against a recording, run `cargo run -p riffboard-core --ex
 
 ## History
 
-RiffBoard started as a fork of [fee[dB]ack](https://github.com/got-feedback/feedBack), a self-hosted practice app designed for one trusted user on a home network. RiffBoard rewrote the server in Rust for a public site, and from 0.4 the player is its own game engine: Rust compiled to WebAssembly, drawing with WebGL2. Upstream's notes are kept in [docs/upstream/](docs/upstream/README.md).
+RiffBoard started as a fork of fee[dB]ack, a self-hosted practice app designed for one trusted user on a home network. RiffBoard rewrote the server in Rust for a public site, and from 0.4 the player is its own game engine: Rust compiled to WebAssembly, drawing with WebGL2. The song format it reads is described in [docs/feedpak.md](docs/feedpak.md).

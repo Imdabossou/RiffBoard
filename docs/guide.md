@@ -2,7 +2,7 @@
 
 ## Getting started
 
-You'll need Docker, plus your songs as `.feedpak` files ([format spec](https://github.com/got-feedback/feedpak-spec)). Subfolders are fine; `Artist/Song.feedpak` is a tidy layout. Drop new files into the library folder and they appear within five minutes.
+You'll need Docker, plus your songs as `.feedpak` files ([what is in one](feedpak.md)). Subfolders are fine; `Artist/Song.feedpak` is a tidy layout. Drop new files into the library folder and they appear within five minutes.
 
 Visitors need HTTPS for microphone access in most browsers, so put RiffBoard behind a reverse proxy or tunnel with TLS when it goes public.
 
@@ -56,7 +56,7 @@ docker compose exec riffboard /app/riffboard admin wipe "Artist/Song.feedpak"
 
 ## Charting songs
 
-RiffBoard plays charts; it doesn't make them. Use fee[dB]ack's editor or any tool that writes [feedpak](https://github.com/got-feedback/feedpak-spec) files, then copy the `.feedpak` into the library folder.
+RiffBoard plays charts; it doesn't make them. Use fee[dB]ack's editor or any tool that writes [feedpak](feedpak.md) files, then copy the `.feedpak` into the library folder.
 
 ## Security
 

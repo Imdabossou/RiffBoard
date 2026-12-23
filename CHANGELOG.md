@@ -2,8 +2,14 @@
 
 All notable changes to RiffBoard are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
-[Semantic Versioning](https://semver.org/). Upstream fee[dB]ack's history up to
-the fork is in [its repository](https://github.com/got-feedback/feedBack).
+[Semantic Versioning](https://semver.org/). Changes from before the fork from
+fee[dB]ack are in the git history.
+
+## [Unreleased]
+
+### Changed
+
+- The song format is described in `docs/feedpak.md`. The links to upstream's repository and format spec, which are no longer public, are gone.
 
 ## [0.4.2] - 2026-12-23
 

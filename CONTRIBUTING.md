@@ -17,5 +17,5 @@ Thanks for helping! A few things to know first.
   (AGPL-3.0-only). Third-party code must be AGPL-compatible.
 - **Security issues:** please report them privately, see [SECURITY.md](SECURITY.md).
 
-Changes to the feedpak song format belong upstream, in
-[fee[dB]ack](https://github.com/got-feedback/feedBack)'s format spec.
+The feedpak song format comes from fee[dB]ack, so please don't extend it here.
+[docs/feedpak.md](docs/feedpak.md) describes the parts RiffBoard reads.

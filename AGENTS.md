@@ -35,7 +35,7 @@ tests/fixtures/    fixture feedpak library (make_fixtures.py rebuilds it)
 
 1. **The allowlist is the security boundary.** A route is reachable only if `src/guard.rs::is_allowed` lists its method + path. Adding a route means adding the narrowest possible rule there plus tests (the `allowlist` unit test and `tests/server.rs`), covering both the allow case and the deny cases around it. Never add a rule covering `/api/*`.
 2. **Visitors write exactly two things:** run tickets and scores. Anything per-user (settings, name) lives in the browser (localStorage, `rb-settings` / `rb-theme`). Don't add server-side per-user state.
-3. **feedpak is the only song format.** The server reads `.feedpak` packs (zip or folder; spec in `docs/upstream/feedpak-spec.md`). Don't add readers for other games' formats (e.g. `.psarc`), not even as an import path.
+3. **feedpak is the only song format.** The server reads `.feedpak` packs (zip or folder; described in `docs/feedpak.md`; keep it in step with the reader). Don't add readers for other games' formats (e.g. `.psarc`), not even as an import path.
 4. **The library is read-only.** Nothing writes into `DLC_DIR`. No seeding, no metadata write-back, no uploads.
 5. **Server settings come from the environment / `CONFIG_DIR/config.json`**, never from HTTP.
 6. **Admin routes** (`/api/admin/*`) require loopback, no proxy forwarding headers, and the token. Keep it that way.
