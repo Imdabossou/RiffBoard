@@ -93,7 +93,8 @@ impl RateLimiter {
 
 // Leaderboard rules are shared with the game (crates/core/src/rules.rs).
 use riffboard_core::rules::{MIN_ELAPSED_FRACTION, check_result};
-const RUN_TTL_EXTRA_S: u64 = 900;
+/// Time beyond the song itself to pause in and to type a name.
+const RUN_TTL_EXTRA_S: u64 = 3600;
 const MAX_RUNS_PER_IP: usize = 4;
 const MAX_RUNS_TOTAL: usize = 5000;
 const CHART_CACHE: usize = 12;
@@ -119,6 +120,7 @@ impl AppState {
 
     pub fn rescan(&self) {
         self.index.scan(&self.cfg.dlc_dir);
+        crate::site::check(&self.cfg.config_dir);
     }
 
     /// (canonical path, library key) for a request filename, or None.
@@ -140,12 +142,15 @@ impl AppState {
                 return Some(hit.3.clone());
             }
         }
-        let dir = self.cache.source_dir(key, path)?;
-        let manifest = pack::read_manifest(&dir)?;
         let base = format!("/api/pack/{}/file/", quote_path(key));
-        let loaded = Arc::new(chart::load(&dir, &manifest, |rel| {
-            format!("{base}{}", quote_path(rel))
-        }));
+        let read = || {
+            let dir = self.cache.source_dir(key, path)?;
+            let manifest = pack::read_manifest(&dir)?;
+            let charts = chart::load(&dir, &manifest, |rel| format!("{base}{}", quote_path(rel)));
+            // Cleared out of the cache meanwhile: what was read isn't whole.
+            dir.is_dir().then(|| Arc::new(charts))
+        };
+        let loaded = read().or_else(read)?;
         let mut c = self.charts.lock().unwrap();
         c.retain(|e| e.0 != key);
         c.push_front((key.to_string(), mtime, size, loaded.clone()));

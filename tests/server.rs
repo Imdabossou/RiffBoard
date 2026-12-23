@@ -503,6 +503,16 @@ async fn packs_from_anywhere_are_safe_to_serve() {
     let srv = start("packs").await;
     let lib = srv.config.0.join("library/Another Artist/Dir Song.feedpak");
     std::fs::write(lib.join("page.html"), "<script>alert(1)</script>").unwrap();
+    // A stem the manifest names but the pack lacks doesn't stop the song.
+    let mut m = std::fs::read_to_string(lib.join("manifest.yaml")).unwrap();
+    assert!(!m.contains("stems:"));
+    std::fs::create_dir_all(lib.join("stems")).unwrap();
+    std::fs::write(lib.join("stems/bass.ogg"), b"OggS").unwrap();
+    m += "\nstems:\n- {id: bass, file: stems/bass.ogg}\n- {id: gone, file: stems/gone.ogg}\n";
+    std::fs::write(lib.join("manifest.yaml"), m).unwrap();
+    let (s, c) = get_json(&srv.base, "/api/chart/Another%20Artist/Dir%20Song.feedpak").await;
+    assert_eq!(s, 200);
+    assert_eq!(c["stems"].as_array().unwrap().len(), 1, "{}", c["stems"]);
     let url = |p: &str| format!("{}/api/pack/Another%20Artist/{p}", srv.base);
     let r = reqwest::get(url("Dir%20Song.feedpak/file/page.html"))
         .await

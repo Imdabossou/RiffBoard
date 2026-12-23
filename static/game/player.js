@@ -85,6 +85,7 @@ export class Session {
     this.ctx.onstatechange = () => { if (this.ctx.state !== 'running' && this.clock.running) this.onInterrupt?.(); };
     this.clock = new Clock(this.ctx);
     this.dead = false;
+    this.micLost = false;
     this.game = null;
     this.buffers = [];
     this.sources = [];
@@ -200,6 +201,7 @@ export class Session {
     const node = new AudioWorkletNode(this.ctx, 'riffboard-mic', { numberOfInputs: 1, numberOfOutputs: 0 });
     src.connect(node);
     const track = stream.getAudioTracks()[0];
+    track.onended = () => { this.micLost = true; this.onInterrupt?.(); };
     const inLat = (track.getSettings && track.getSettings().latency) || 0.01;
     const shift = inLat + (this.opts.micOffsetMs || 0) / 1000;
     // Mic samples are stamped with the render clock; what the player heard
@@ -293,7 +295,7 @@ export class Session {
     this.stopSources();
     this.ro.disconnect();
     if (this.mic) {
-      this.mic.stream.getTracks().forEach((t) => t.stop());
+      this.mic.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
       this.mic.node.port.onmessage = null;
       this.mic.src.disconnect();
     }

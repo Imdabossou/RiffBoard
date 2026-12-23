@@ -108,6 +108,11 @@ async fn serve() {
         }
         #[cfg(not(unix))]
         let _ = ctrl_c.await;
+        // Finish what is being sent, but don't wait for a stalled download.
+        tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            std::process::exit(0);
+        });
     };
     axum::serve(
         listener,

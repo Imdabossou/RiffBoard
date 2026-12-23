@@ -99,6 +99,16 @@ fn load(config_dir: &Path) -> (std::path::PathBuf, Value) {
     (dir, raw)
 }
 
+/// Tells the operator when `site.json` can't be read, which otherwise just
+/// looks like an unbranded site.
+pub fn check(config_dir: &Path) {
+    if let Ok(t) = std::fs::read_to_string(config_dir.join("site/site.json"))
+        && let Err(e) = serde_json::from_str::<Map<String, Value>>(&t)
+    {
+        tracing::warn!("site/site.json is ignored, it isn't valid: {e}");
+    }
+}
+
 /// `GET /api/site`: the validated branding (empty object when unbranded).
 pub fn public_json(config_dir: &Path) -> Value {
     let (dir, raw) = load(config_dir);

@@ -150,18 +150,18 @@ pub fn load(source_dir: &Path, manifest: &Value, file_url: impl Fn(&str) -> Stri
         .and_then(|v| v.as_array().map(|a| core::lyric_lines(a)))
         .unwrap_or_default();
 
-    let (full, stems) = manifest_stems(manifest);
+    let exists = |rel: &str| pack::resolve_in(source_dir, rel).is_some_and(|p| p.is_file());
+    let (full, mut stems) = manifest_stems(manifest);
+    // A stem the pack names but doesn't have must not stop the song.
+    let full = full.filter(|f| exists(&f.file));
+    stems.retain(|s| exists(&s.file));
     let full_mix = full.map(|f| f.file).or_else(|| {
         // Older packs name a plain `original_audio` file instead of stems.
         manifest
             .get("original_audio")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|r| {
-                stems.is_empty()
-                    && !r.is_empty()
-                    && pack::resolve_in(source_dir, r).is_some_and(|p| p.is_file())
-            })
+            .filter(|r| stems.is_empty() && !r.is_empty() && exists(r))
             .map(String::from)
     });
     let stems: Vec<core::Stem> = stems

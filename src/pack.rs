@@ -171,7 +171,17 @@ fn yaml_value(y: &yaml_rust2::Yaml) -> Value {
                         }
                         _ => return None,
                     };
-                    Some((key, yaml_value(v)))
+                    // Text that happens to look like a number: a song called 1.10.
+                    let v = match v {
+                        Yaml::Real(r)
+                            if ["title", "artist", "album", "name", "id"]
+                                .contains(&key.as_str()) =>
+                        {
+                            Value::String(r.clone())
+                        }
+                        v => yaml_value(v),
+                    };
+                    Some((key, v))
                 })
                 .collect(),
         ),
@@ -179,8 +189,44 @@ fn yaml_value(y: &yaml_rust2::Yaml) -> Value {
     }
 }
 
+/// Whether YAML is safe to load: the loader recurses into nested values and
+/// copies whatever an alias points at, so a small hostile file could exhaust
+/// the stack or the memory. Real manifests are shallow and rarely use aliases.
+fn yaml_is_tame(text: &str) -> bool {
+    use yaml_rust2::parser::{Event, Parser};
+    let mut parser = Parser::new_from_str(text);
+    let mut open: Vec<bool> = Vec::new(); // the values we are in: anchored?
+    let mut aliases = 0;
+    loop {
+        match parser.next_token() {
+            Err(_) => return false,
+            Ok((Event::StreamEnd, _)) => return true,
+            Ok((Event::Alias(_), _)) => {
+                aliases += 1;
+                // An alias inside an anchored value multiplies.
+                if aliases > 100 || open.contains(&true) {
+                    return false;
+                }
+            }
+            Ok((Event::SequenceStart(anchor, _) | Event::MappingStart(anchor, _), _)) => {
+                open.push(anchor > 0);
+                if open.len() > 32 {
+                    return false;
+                }
+            }
+            Ok((Event::SequenceEnd | Event::MappingEnd, _)) => {
+                open.pop();
+            }
+            Ok(_) => {}
+        }
+    }
+}
+
 /// A manifest is YAML whose top level must be a mapping.
 fn yaml_to_json(text: &str) -> Option<Value> {
+    if !yaml_is_tame(text) {
+        return None;
+    }
     let docs = yaml_rust2::YamlLoader::load_from_str(text).ok()?;
     let v = yaml_value(docs.first()?);
     v.is_object().then_some(v)
@@ -411,7 +457,13 @@ impl UnpackCache {
             if p == keep {
                 continue;
             }
-            if fs::remove_dir_all(&p).is_ok() {
+            // Out of the way in one step, so nobody reads half a pack.
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let gone = self.root.join(format!(".{name}.old"));
+            if fs::rename(&p, &gone).is_ok() {
+                let _ = fs::remove_dir_all(&gone);
                 total = total.saturating_sub(size);
                 self.known.lock().unwrap().retain(|_, v| v.0 != p);
             }
@@ -531,6 +583,39 @@ mod tests {
             assert!(resolve_in(&root, bad).is_none(), "{bad:?}");
         }
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn manifests_that_would_exhaust_the_server_are_refused() {
+        let v = yaml_to_json("title: 1.10\nduration: 12.5\na: &x [1, 2]\nb: *x\n").unwrap();
+        assert_eq!(v["title"], "1.10");
+        assert_eq!(v["duration"], 12.5);
+        assert_eq!(v["b"], serde_json::json!([1, 2]));
+        assert!(yaml_to_json(&format!("a: {}", "[".repeat(200_000))).is_none());
+        let mut bomb = String::from("a0: &a0 [x, x]\n");
+        for i in 1..40 {
+            bomb += &format!("a{i}: &a{i} [*a{0}, *a{0}]\n", i - 1);
+        }
+        assert!(yaml_to_json(&bomb).is_none());
+    }
+
+    #[test]
+    fn eviction_drops_the_oldest_whole() {
+        let root = std::env::temp_dir().join(format!("rb-evict-{}", std::process::id()));
+        for (name, age) in [("old", 100), ("new", 10), (".half", 0)] {
+            let d = root.join(name);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("data"), [0u8; 1000]).unwrap();
+            let f = fs::File::create(d.join(".complete")).unwrap();
+            f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(age))
+                .unwrap();
+        }
+        let cache = UnpackCache::new(root.clone(), 1500);
+        cache.evict(&root.join("nothing"));
+        let left: Vec<_> = fs::read_dir(&root).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(left[0].file_name(), "new");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

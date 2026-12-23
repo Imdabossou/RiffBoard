@@ -64,7 +64,9 @@ pub fn clean_name(raw: &str) -> Option<String> {
 
 /// Case/spacing-insensitive identity of a name (for bans and de-dup).
 pub fn name_key(name: &str) -> String {
-    name.to_lowercase()
+    name.nfkc()
+        .collect::<String>()
+        .to_lowercase()
         .chars()
         .filter(|c| !c.is_whitespace() && !"_.-'".contains(*c))
         .collect()
@@ -270,8 +272,14 @@ pub fn write_private(path: &Path, contents: &str) {
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
     opts.mode(0o600);
-    if let Ok(mut f) = opts.open(path) {
-        let _ = f.write_all(contents.as_bytes());
+    let res = opts.open(path).and_then(|mut f| {
+        // The mode above only applies to a file it creates.
+        #[cfg(unix)]
+        f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+        f.write_all(contents.as_bytes())
+    });
+    if let Err(e) = res {
+        tracing::warn!("can't write {}: {e}", path.display());
     }
 }
 
@@ -325,5 +333,6 @@ mod tests {
             assert!(clean_name(bad).is_none(), "{bad:?}");
         }
         assert_eq!(name_key(" Big.Dog_ "), "bigdog");
+        assert_eq!(name_key("\u{ff22}ig Dog"), "bigdog", "full-width B");
     }
 }

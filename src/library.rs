@@ -1,7 +1,7 @@
 //! The song library: an in-memory index of the packs in the library folder,
 //! rebuilt by a cheap manifest-only scan (unchanged packs are skipped).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
@@ -24,11 +24,21 @@ pub struct Song {
     pub size: u64,
 }
 
+/// The song's title; a pack without one goes by its file name.
+fn title(filename: &str, manifest: &Value) -> String {
+    let t = py_str(manifest.get("title"), "");
+    if !t.trim().is_empty() {
+        return t;
+    }
+    let stem = Path::new(filename).file_stem();
+    stem.map_or_else(String::new, |s| s.to_string_lossy().into_owned())
+}
+
 /// Metadata for one pack, from its manifest alone.
 pub fn extract(filename: &str, manifest: &Value, mtime: f64, size: u64) -> Song {
     Song {
         filename: filename.to_string(),
-        title: py_str(manifest.get("title"), ""),
+        title: title(filename, manifest),
         artist: py_str(manifest.get("artist"), ""),
         album: py_str(manifest.get("album"), ""),
         duration: as_f64(manifest.get("duration"), 0.0).max(0.0),
@@ -91,6 +101,9 @@ impl Index {
     pub fn scan(&self, root: &Path) {
         let mut found = Vec::new();
         walk(root, root, &mut found, 0);
+        // A link to a pack that is in the library anyway is the same song.
+        let mut seen = HashSet::new();
+        found.retain(|(key, _)| seen.insert(key.clone()));
         let old: HashMap<String, Song> = self
             .songs
             .read()
@@ -113,18 +126,13 @@ impl Index {
                 continue;
             };
             let song = extract(&key, &manifest, mtime, size);
-            if song.title.is_empty() {
-                continue;
-            }
             if !old.contains_key(&key) {
                 added += 1;
             }
             fresh.push(song);
         }
-        let removed = old
-            .keys()
-            .filter(|k| !fresh.iter().any(|s| &s.filename == *k))
-            .count();
+        let kept: HashSet<&str> = fresh.iter().map(|s| s.filename.as_str()).collect();
+        let removed = old.keys().filter(|k| !kept.contains(k.as_str())).count();
         if added > 0 || removed > 0 {
             tracing::info!(
                 "scan: {} songs ({added} added, {removed} removed)",
@@ -182,6 +190,10 @@ mod tests {
         let s = extract("A/t.feedpak", &m, 1.0, 2);
         assert_eq!(s.arrangements, vec!["Bass"]);
         assert_eq!(s.duration, 0.0);
+        assert_eq!(
+            extract("A/My Song.feedpak", &json!({}), 1.0, 2).title,
+            "My Song"
+        );
         assert_eq!(
             s.details()["arrangements"],
             json!([{"index": 0, "name": "Bass"}])

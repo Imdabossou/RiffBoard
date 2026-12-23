@@ -13,8 +13,14 @@ the fork is in [its repository](https://github.com/got-feedback/feedBack).
 - Hits light up and throw sparks as soon as the note is heard. They used to wait until the note's time window had closed, by when the sparks were nearly over. Scoring is unchanged.
 - Lyrics, section names and chord names with accents, curly quotes or other alphabets are drawn properly.
 - Songs recorded off A440 are judged at the song's own pitch (the chart's cent offset was ignored), and six-string basses are tuned as basses.
+- A wrong note two frets away is a miss. The detector only compared a note with its direct neighbours, so on some songs well over half of such notes passed. Most are now caught, and clean playing scores as before.
+- A right note still ringing no longer lets a wrong one through, and room noise no longer counts as muted notes.
 - An instrument plugged into the second input of an audio interface is heard, and 96 and 192 kHz interfaces keep the detector's accuracy on low notes.
 - Songs start on iPhones and iPads, where sound may only start from a tap. If a call or the system takes the audio or the graphics away, the song pauses instead of running on.
+- If the microphone is unplugged during a run, the song pauses and says so.
+- A run can be paused for up to an hour (it was 15 minutes) and still post its score.
+- A song plays even if its pack lacks one of the audio stems it names, and one without a title appears under its file name instead of not at all.
+- The server says so in its log when `site.json` or a file of its own can't be used, and stops within five seconds even with a stalled download.
 - The microphone is always released if starting a run fails or is cancelled.
 - Loading can be cancelled, going back leaves the song, and Space presses the button that has focus instead of always resuming.
 - A slow answer no longer draws over the page you have moved on to, and a mangled link opens the home page instead of a blank one.
@@ -28,6 +34,7 @@ the fork is in [its repository](https://github.com/got-feedback/feedBack).
 - IPv6 visitors are rate-limited by network, not by single address.
 - A `HOST` that isn't an IP address stops the server; it used to listen on every interface instead.
 - One failing request can no longer take the whole server down, and chart times are kept within a day.
+- A hostile manifest (endless nesting or aliases) is refused instead of exhausting the server.
 - Files inside a pack are served sandboxed, so a page hidden in one can't run scripts as the site.
 
 ### Changed

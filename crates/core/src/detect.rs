@@ -7,7 +7,8 @@
 //! and of the semitones either side. An event is a hit when, inside its window,
 //!
 //! 1. the input is clearly above the noise floor,
-//! 2. the expected pitch stands out from its neighbours (wrong fret = miss), and
+//! 2. the expected pitch stands out from its neighbours, one and two frets
+//!    either side (wrong fret = miss), and
 //! 3. it rose compared with just before the window (a fresh attack, so a note
 //!    still ringing from earlier does not count).
 //!
@@ -29,6 +30,9 @@ const PRE: f64 = 0.12;
 const MIN_HZ: f64 = 55.0;
 const MAX_HZ: f64 = 4500.0;
 const HARMONICS: usize = 16;
+/// How much more a muted note must rise than a pitched one: it is judged on
+/// the attack alone, and room noise wavers by a third or so by itself.
+const MUTED_RISE: f32 = 1.5;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Sensitivity {
@@ -205,12 +209,18 @@ impl Detector {
                     energy
                 };
                 let mut clear = 0u8;
-                if t >= e.time - EARLY && loud && e.pitched {
+                // Not while it only dies away: a note still ringing from before
+                // is clear too, and must not vouch for a wrong one.
+                let before = self.acc[i];
+                let fresh = !before.pre_seen || total >= before.pre_min;
+                if t >= e.time - EARLY && loud && fresh && e.pitched {
                     for (k, &m) in e.midis.iter().take(8).enumerate() {
                         let m = m as f64;
                         let own = self.salience(m);
-                        let nb = self.salience(m - 1.0).max(self.salience(m + 1.0));
-                        if own >= sens.clarity * nb {
+                        let side = |d: f64| self.salience(m - d).max(self.salience(m + d));
+                        // Two frets away only has to be no stronger: its
+                        // harmonics partly coincide with the right note's.
+                        if own >= sens.clarity * side(1.0) && own >= side(2.0) {
                             clear |= 1 << k;
                         }
                     }
@@ -240,7 +250,8 @@ impl Detector {
 
     fn decide(&self, acc: &Acc, pitches: usize, pitched: bool) -> bool {
         let s = self.sensitivity;
-        let rose = !acc.pre_seen || acc.best >= s.rise * acc.pre_min;
+        let rise = if pitched { s.rise } else { s.rise * MUTED_RISE };
+        let rose = !acc.pre_seen || acc.best >= rise * acc.pre_min;
         if !acc.loud || !rose {
             return false;
         }
@@ -371,6 +382,51 @@ mod tests {
         // Plucked twice: both hit.
         render(&mut a, 33.0, 1.6, 0.3);
         assert_eq!(run(&c, &a), vec![Some(true), Some(true)]);
+    }
+
+    #[test]
+    fn a_ringing_note_does_not_vouch_for_a_wrong_one() {
+        // A1 is due twice; the second time B1 is played over the first's ring.
+        let c = chart(&[(1.0, 0, 5), (2.0, 0, 5)]);
+        let mut a = vec![0.0f32; (3.0 * SR) as usize];
+        noise(&mut a, 0.002);
+        render(&mut a, 33.0, 1.0, 0.3);
+        render(&mut a, 35.0, 2.0, 0.3);
+        assert_eq!(run(&c, &a), vec![Some(true), Some(false)]);
+    }
+
+    #[test]
+    fn two_frets_off_is_a_miss() {
+        for off in [-2.0, 2.0] {
+            let c = chart(&[(1.0, 0, 5), (2.0, 1, 5), (3.0, 2, 5), (4.0, 3, 5)]);
+            let mut a = vec![0.0f32; (5.0 * SR) as usize];
+            noise(&mut a, 0.002);
+            for (t, midi) in [(1.0, 33.0), (2.0, 38.0), (3.0, 43.0), (4.0, 48.0)] {
+                render(&mut a, midi + off, t, 0.3);
+            }
+            assert_eq!(run(&c, &a), vec![Some(false); 4], "{off}");
+        }
+    }
+
+    #[test]
+    fn room_noise_is_not_playing() {
+        // Muted notes are judged on attack alone. Nobody plays: no hits, from
+        // the first second on, however loud the room.
+        let mut c = chart(&[]);
+        c.notes = (0..40)
+            .map(|i| Note {
+                time: 1.0 + i as f64 * 0.4,
+                mute: true,
+                ..Note::default()
+            })
+            .collect();
+        for amp in [0.0005, 0.01, 0.1] {
+            let mut a = vec![0.0f32; (18.0 * SR) as usize];
+            // The microphone takes a moment to start.
+            noise(&mut a[4800..], amp);
+            let hits = run(&c, &a).iter().filter(|r| **r == Some(true)).count();
+            assert_eq!(hits, 0, "noise {amp}");
+        }
     }
 
     #[test]

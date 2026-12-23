@@ -212,9 +212,10 @@ async function songPage(filename) {
         <div class="choices" role="radiogroup" aria-label="Part">${arrs.map((a) => `
           <label class="choice"><input type="radio" name="arr" value="${a.index}" ${a.index === arr ? 'checked' : ''}><span>${esc(armName(a))}</span></label>`).join('')}
         </div>` : `<p class="dim">${esc(arrs[0] ? armName(arrs[0]) : '')}</p>`}
+        ${arrs.length ? '' : '<p class="error">This song has no guitar or bass part to play.</p>'}
         <div class="modes">
-          <button class="btn primary" id="play-score" type="button">Play for score</button>
-          <button class="btn" id="play-practice" type="button">Practice</button>
+          <button class="btn primary" id="play-score" type="button" ${arrs.length ? '' : 'disabled'}>Play for score</button>
+          <button class="btn" id="play-practice" type="button" ${arrs.length ? '' : 'disabled'}>Practice</button>
         </div>
         <p class="dim small">Score mode listens through your microphone and needs the whole song. Headphones help: the detector should hear your instrument, not the backing track. Practice plays the song without judging, and lets you jump around.</p>
         <h2 style="margin-top:24px">Leaderboard</h2>
@@ -327,6 +328,7 @@ function pausePlay() {
     : '';
   showOverlay(`<h2>Paused</h2>
     <p class="dim">${esc(s.info.title)} · ${fmtTime(Math.max(0, s.time()))} / ${fmtTime(s.endT)}</p>
+    ${s.micLost ? '<p class="error">Your microphone was disconnected, so notes from here on count as misses. Plug it in and start the song again to be heard.</p>' : ''}
     <button class="btn primary" type="button" data-act="resume">Resume</button>
     ${s.mode === 'practice' ? '<button class="btn" type="button" data-act="restart">Restart</button>' : ''}
     ${sections}
