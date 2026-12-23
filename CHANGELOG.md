@@ -5,7 +5,7 @@ All notable changes to RiffBoard are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Upstream fee[dB]ack's history up to
 the fork is in [its repository](https://github.com/got-feedback/feedBack).
 
-## [Unreleased]
+## [0.4.2] - 2026-12-23
 
 ### Fixed
 
