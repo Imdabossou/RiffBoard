@@ -16,9 +16,8 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use subtle::ConstantTimeEq;
 
+use crate::pack::PACK_EXTS;
 use crate::web::AppState;
-
-const PACK_SUFFIXES: [&str; 1] = [".feedpak"];
 
 fn has_dotdot(path: &str) -> bool {
     let decoded = percent_encoding::percent_decode_str(path).decode_utf8_lossy();
@@ -54,32 +53,54 @@ pub fn is_allowed(method: &Method, path: &str) -> bool {
         return true;
     }
     if let Some(rest) = path.strip_prefix("/api/pack/") {
-        return PACK_SUFFIXES
+        // Any case, like the library scan (`Song.FEEDPAK` is a pack too).
+        let rest = rest.to_ascii_lowercase();
+        return PACK_EXTS
             .iter()
             .any(|s| rest.contains(&format!("{s}/file/")));
     }
     false
 }
 
-/// The visitor's IP: from the operator-named proxy header when configured
-/// (e.g. CF-Connecting-IP), else the socket peer.
+/// Who the visitor is, for rate limits and run tickets: their IP from the
+/// operator-named proxy header when configured (e.g. CF-Connecting-IP), else
+/// the socket peer.
+///
+/// Of a list (X-Forwarded-For) the last entry counts: that is the one our own
+/// proxy added, anything before it came from the visitor and can be made up.
 pub fn client_ip(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
     header_name: Option<&str>,
 ) -> String {
     if let Some(h) = header_name
-        && let Some(v) = headers.get(h).and_then(|v| v.to_str().ok())
-        && let Ok(ip) = v.split(',').next().unwrap_or("").trim().parse::<IpAddr>()
+        && let Some(v) = headers
+            .get_all(h)
+            .iter()
+            .next_back()
+            .and_then(|v| v.to_str().ok())
+        && let Ok(ip) = v.rsplit(',').next().unwrap_or("").trim().parse::<IpAddr>()
     {
-        return ip.to_string();
+        return visitor_key(ip);
     }
-    peer.map_or_else(|| "unknown".into(), |p| p.ip().to_string())
+    peer.map_or_else(|| "unknown".into(), |p| visitor_key(p.ip()))
+}
+
+/// One visitor's address. An IPv6 visitor has a whole /64 and their device
+/// changes address within it, so the /64 is what identifies them.
+fn visitor_key(ip: IpAddr) -> String {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            let net = u128::from(v6) & !u128::from(u64::MAX);
+            format!("{}/64", std::net::Ipv6Addr::from(net))
+        }
+    }
 }
 
 /// Admin requests: loopback peer, no proxy forwarding headers, right token.
 pub fn is_admin(headers: &HeaderMap, peer: Option<SocketAddr>, token: &str) -> bool {
-    if !peer.is_some_and(|p| p.ip().is_loopback()) {
+    if !peer.is_some_and(|p| p.ip().to_canonical().is_loopback()) {
         return false;
     }
     for h in [
@@ -159,6 +180,7 @@ mod tests {
             (&g, "/api/song/A/b.feedpak"),
             (&g, "/api/song/a/b.feedpak/art"),
             (&g, "/api/pack/a.feedpak/file/stems/full.ogg"),
+            (&g, "/api/pack/a.FeedPak/file/stems/full.ogg"),
             (&g, "/api/scores/a.feedpak"),
             (&g, "/api/leaderboards"),
             (&p, "/api/runs"),
@@ -221,6 +243,9 @@ mod tests {
         assert!(is_admin(&h, Some(lo), "tok"));
         assert!(!is_admin(&h, Some(lo), "other"));
         assert!(!is_admin(&h, Some(far), "tok"));
+        // Loopback as a dual-stack ([::]) listener reports it.
+        let mapped: SocketAddr = "[::ffff:127.0.0.1]:5000".parse().unwrap();
+        assert!(is_admin(&h, Some(mapped), "tok"));
         h.insert("cf-connecting-ip", HeaderValue::from_static("1.2.3.4"));
         assert!(!is_admin(&h, Some(lo), "tok"));
     }
@@ -240,5 +265,29 @@ mod tests {
             client_ip(&h, Some(peer), Some("cf-connecting-ip")),
             "10.0.0.2"
         );
+    }
+
+    #[test]
+    fn client_ip_cannot_be_forged_through_a_list() {
+        let peer: SocketAddr = "10.0.0.2:1".parse().unwrap();
+        let ip = |h: &HeaderMap| client_ip(h, Some(peer), Some("x-forwarded-for"));
+        let mut h = HeaderMap::new();
+        // The proxy appends the address it saw to whatever the visitor sent.
+        h.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("1.2.3.4, 198.51.100.7"),
+        );
+        assert_eq!(ip(&h), "198.51.100.7");
+        // ...or adds a header line of its own.
+        h.append("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+        assert_eq!(ip(&h), "203.0.113.9");
+    }
+
+    #[test]
+    fn ipv6_visitors_are_one_per_network() {
+        let key = |s: &str| visitor_key(s.parse().unwrap());
+        assert_eq!(key("2001:db8:1:2:aaaa::1"), key("2001:db8:1:2:bbbb::9"));
+        assert_ne!(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
+        assert_eq!(key("::ffff:198.51.100.7"), "198.51.100.7");
     }
 }

@@ -14,10 +14,12 @@ All server settings come from the environment. None can be changed over HTTP.
 |---|---|---|
 | `DLC_DIR` | `/dlc` | The song library folder (read-only is fine). |
 | `CONFIG_DIR` | `/config` | Where scores, caches and the admin token live. Back this up. |
-| `RIFFBOARD_CLIENT_IP_HEADER` | unset | Behind a proxy, the header holding the visitor's IP (for example `CF-Connecting-IP` or `X-Forwarded-For`), so rate limits apply per visitor. Only set it if your proxy always sets this header. |
+| `RIFFBOARD_CLIENT_IP_HEADER` | unset | Behind a proxy, the header holding the visitor's IP (for example `CF-Connecting-IP` or `X-Forwarded-For`), so rate limits apply per visitor. Only set it if your proxy always sets this header. If the header holds a list, the last address counts (the one your proxy added), so behind two proxies in a row use a header that holds just the visitor's, such as `CF-Connecting-IP`. |
+| `HOST` / `PORT` | `0.0.0.0` / `8000` | The address (an IP, or `localhost`) and port to listen on. RiffBoard won't start if `HOST` is anything else. |
+| `RIFFBOARD_CACHE_MB` | `2048` | Disk space in `CONFIG_DIR` for unpacked songs. |
 | `RIFFBOARD_RESCAN_SECONDS` | `300` | How often the library is rescanned (minimum 30). |
 | `APP_SOURCE_URL` | this repo | Where the footer's "Source code" link points. If you change the code, point it at your fork (see Licence). |
-| `LOG_LEVEL` / `LOG_FORMAT` | `INFO` / text | Logging (`json` for structured logs). |
+| `LOG_LEVEL` | `INFO` | How much is logged. |
 
 If the library's files belong to a specific user, run the container as that user (`user: "1000:1000"` in compose) and make sure it can write to the config volume.
 

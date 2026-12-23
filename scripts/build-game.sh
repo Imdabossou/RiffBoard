@@ -15,7 +15,7 @@ if [ "$want" != "$have" ]; then
 fi
 cargo build -p riffboard-game --target wasm32-unknown-unknown --profile wasm --locked
 rm -rf "$out"
-wasm-bindgen --target web --no-typescript --out-dir "$out" \
+wasm-bindgen --target web --no-typescript --remove-name-section --out-dir "$out" \
     target/wasm32-unknown-unknown/wasm/riffboard_game.wasm
 if command -v wasm-opt >/dev/null; then
     wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int \

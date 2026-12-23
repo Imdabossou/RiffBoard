@@ -108,8 +108,14 @@ function stageColours() {
 
 // ── Router ──────────────────────────────────────────────────────────────
 
+// Counts page changes, so an answer that arrives after the visitor has moved
+// on doesn't draw over the page they are on now.
+let pageId = 0;
+
 function route() {
-  const h = decodeURIComponent(location.hash.slice(1) || '/');
+  pageId++;
+  let h = '/';
+  try { h = decodeURIComponent(location.hash.slice(1) || '/'); } catch { /* mangled link: the home page */ }
   for (const a of document.querySelectorAll('[data-nav]')) a.removeAttribute('aria-current');
   if (h.startsWith('/song/')) return songPage(h.slice(6));
   if (h === '/boards') { navCurrent('boards'); return boardsPage(); }
@@ -118,12 +124,14 @@ function route() {
   return libraryPage();
 }
 function navCurrent(n) { $(`[data-nav="${n}"]`)?.setAttribute('aria-current', 'page'); }
-window.addEventListener('hashchange', () => { if (!session) route(); });
+// Going back during a song leaves it.
+window.addEventListener('hashchange', () => { if (session) endPlay(); else route(); });
 
 // ── Library ─────────────────────────────────────────────────────────────
 
 let libraryCache = null;
 async function libraryPage() {
+  const page = pageId;
   const hero = site.hero_image || '/static/brand/hero.png';
   view.innerHTML = `
     <div class="wrap">
@@ -146,9 +154,10 @@ async function libraryPage() {
   try {
     libraryCache ||= (await getJSON('/api/library')).songs || [];
   } catch (e) {
-    $('#grid').innerHTML = `<p class="error">${esc(e.message)}</p>`;
+    if (page === pageId) $('#grid').innerHTML = `<p class="error">${esc(e.message)}</p>`;
     return;
   }
+  if (page !== pageId) return;
   const draw = (q) => {
     q = q.trim().toLowerCase();
     const songs = libraryCache.filter((s) => !q || `${s.title} ${s.artist} ${s.album}`.toLowerCase().includes(q));
@@ -179,16 +188,19 @@ function aboutCard() {
 // ── Song page ───────────────────────────────────────────────────────────
 
 async function songPage(filename) {
+  const page = pageId;
   view.innerHTML = '<div class="wrap"><p class="dim" style="padding:28px 0">Loading...</p></div>';
   let song;
   try {
     song = await getJSON(`/api/song/${encPath(filename)}`);
   } catch (e) {
-    view.innerHTML = `<div class="wrap"><p class="error" style="padding:28px 0">${esc(e.message)}</p></div>`;
+    if (page === pageId) view.innerHTML = `<div class="wrap"><p class="error" style="padding:28px 0">${esc(e.message)}</p></div>`;
     return;
   }
+  if (page !== pageId) return;
   const arrs = (song.arrangements || []).slice().sort((a, b) => a.index - b.index);
-  let arr = Number(sessionStorage.getItem(`rb-arr:${filename}`) ?? arrs[0]?.index ?? 0);
+  let arr = -1;
+  try { arr = Number(sessionStorage.getItem(`rb-arr:${filename}`) ?? -1); } catch { /* storage blocked */ }
   if (!arrs.some((a) => a.index === arr)) arr = arrs[0]?.index ?? 0;
   view.innerHTML = `
     <div class="wrap song-page">
@@ -210,10 +222,12 @@ async function songPage(filename) {
       </div>
     </div>`;
   const loadBoard = async () => {
+    const part = arr;
+    let html;
     try {
-      const b = await getJSON(`/api/scores/${encPath(filename)}?arrangement=${arr}&limit=10`);
-      $('#board').innerHTML = boardTable(b.scores);
-    } catch (e) { $('#board').innerHTML = `<p class="error">${esc(e.message)}</p>`; }
+      html = boardTable((await getJSON(`/api/scores/${encPath(filename)}?arrangement=${part}&limit=10`)).scores);
+    } catch (e) { html = `<p class="error">${esc(e.message)}</p>`; }
+    if (page === pageId && part === arr) $('#board').innerHTML = html;
   };
   for (const r of document.querySelectorAll('input[name="arr"]')) {
     r.addEventListener('change', () => {
@@ -253,13 +267,25 @@ async function startPlay(filename, arr, mode, song) {
   playEl.hidden = false;
   document.body.style.overflow = 'hidden';
   const backdropUrl = settings.backdrop ? (site.hero_image || '/static/brand/hero.png') : '';
-  const s = new Session($('#stage'), { ...settings, backdropUrl, ...stageColours() });
+  let s;
+  try {
+    s = new Session($('#stage'), { ...settings, backdropUrl, ...stageColours() });
+  } catch {
+    playEl.hidden = true;
+    document.body.style.overflow = '';
+    alert('This browser can\'t play audio, which RiffBoard needs.');
+    return;
+  }
   session = s;
+  s.onInterrupt = pausePlay;
   s.mode = mode;
   s.filename = filename;
   s.arrangement = arr;
   s.song = song;
-  const stage = (t) => showOverlay(`<div class="spinner"></div><p class="dim" style="text-align:center;margin:0">${esc(t)}...</p>`);
+  const stage = (t) => showOverlay(`<div class="spinner"></div><p class="dim" style="text-align:center;margin:0">${esc(t)}...</p>
+    <button class="btn" data-act="quit" type="button">Cancel</button>`);
+  // Every wait below may end after the player has cancelled.
+  const left = () => session !== s;
   try {
     await s.load(filename, arr, stage);
     if (mode === 'score') {
@@ -267,6 +293,7 @@ async function startPlay(filename, arr, mode, song) {
       try {
         await s.enableMic();
       } catch {
+        if (left()) return;
         showOverlay(`<h2>No microphone</h2><p class="dim">Score mode needs your microphone to hear you play. Allow it in your browser, or practise without scoring.</p>
           <div class="row"><button class="btn" data-act="quit" type="button">Back</button><button class="btn primary" data-act="practice" type="button">Practice instead</button></div>`);
         return;
@@ -278,14 +305,17 @@ async function startPlay(filename, arr, mode, song) {
       } catch (e) {
         s.runError = e.message;
       }
+      if (left()) return;
     }
   } catch (e) {
+    if (left()) return;
     showOverlay(`<h2>Could not start</h2><p class="dim">${esc(e.message)}</p><button class="btn" data-act="quit" type="button">Back</button>`);
     return;
   }
   hideOverlay();
   s.onEnd = () => showResults(s);
   s.play(-s.leadIn);
+  if (document.hidden) pausePlay();
 }
 
 function pausePlay() {
@@ -334,7 +364,7 @@ function showResults(s) {
       <div class="stat"><span class="dim small">Misses</span><b>${t.misses}</b></div>
     </div>` : '<p class="dim">Practice run finished.</p>'}
     ${canPost ? `<form id="post" class="row" autocomplete="on">
-        <input type="text" id="name" name="nickname" maxlength="24" placeholder="Your name" aria-label="Your name" value="${esc(settings.name)}" autofocus>
+        <input type="text" id="name" name="nickname" maxlength="20" placeholder="Your name" aria-label="Your name" value="${esc(settings.name)}" autofocus>
         <button class="btn primary" type="submit" style="flex:0 0 auto">Post</button>
       </form><p class="dim small" id="post-msg" style="margin:0"></p>` : ''}
     ${scored && !s.runId ? `<p class="dim small">This run can't go on the leaderboard${s.runError ? `: ${esc(s.runError)}` : ''}.</p>` : ''}
@@ -343,6 +373,7 @@ function showResults(s) {
   $('#post')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = $('#name').value.trim();
+    if (!name) { $('#post-msg').textContent = 'Type a name first.'; $('#name').focus(); return; }
     const btn = e.target.querySelector('button');
     btn.disabled = true;
     try {
@@ -352,11 +383,13 @@ function showResults(s) {
       });
       settings.name = name;
       saveSettings(settings);
-      $('#post').remove();
-      $('#post-msg').textContent = r.rank ? `You placed #${r.rank}.` : 'Score posted.';
-      $('#result-board').innerHTML = boardTable(r.board, r.id);
       s.runId = null;
+      if (session !== s) return;
+      $('#post').remove();
+      $('#post-msg').textContent = r.rank ? `You placed #${r.rank}.` : 'Score posted. The board shows each name\'s best run.';
+      $('#result-board').innerHTML = boardTable(r.board, r.id);
     } catch (err) {
+      if (session !== s) return;
       btn.disabled = false;
       $('#post-msg').textContent = err.message;
     }
@@ -412,8 +445,10 @@ stageEl.addEventListener('pointermove', (e) => {
   if (on !== navCursor) { navCursor = on; stageEl.style.cursor = on ? 'pointer' : ''; }
 });
 document.addEventListener('keydown', (e) => {
-  if (!session || e.target.closest('input, textarea, select')) return;
-  if (e.key === ' ' || e.key === 'Escape' || e.key === 'p') {
+  if (!session || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input, textarea, select')) return;
+  // Space on a focused button presses that button.
+  if (e.key === ' ' && e.target.closest('button, a')) return;
+  if (e.key === ' ' || e.key === 'Escape' || e.key.toLowerCase() === 'p') {
     e.preventDefault();
     if (!overlay.hidden && $('[data-act="resume"]', overlay)) resumePlay();
     else pausePlay();
@@ -424,16 +459,18 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) pause
 // ── Leaderboards ────────────────────────────────────────────────────────
 
 async function boardsPage() {
+  const page = pageId;
   view.innerHTML = '<div class="wrap" style="padding-top:24px"><h1>Leaderboards</h1><div class="boards" id="boards"><p class="dim">Loading...</p></div></div>';
   try {
     const { boards } = await getJSON('/api/leaderboards');
+    if (page !== pageId) return;
     $('#boards').innerHTML = boards.length ? boards.map((b) => `
       <a class="board-row" href="#/song/${encodeURIComponent(b.filename)}">
         <img src="${esc(b.art_url)}" alt="" loading="lazy">
         <div><div style="font-weight:700">${esc(b.title)}</div><div class="dim small">${esc(b.artist)} · ${esc(b.arrangement_name)} · ${b.runs} ${b.runs === 1 ? 'run' : 'runs'}</div></div>
         <div class="top-score"><div style="font-weight:700">${Number(b.top_score).toLocaleString()}</div><div class="dim small">${esc(b.top_name)}</div></div>
       </a>`).join('') : '<p class="dim">No scores yet. Pick a song and be the first.</p>';
-  } catch (e) { $('#boards').innerHTML = `<p class="error">${esc(e.message)}</p>`; }
+  } catch (e) { if (page === pageId) $('#boards').innerHTML = `<p class="error">${esc(e.message)}</p>`; }
 }
 
 // ── Settings ────────────────────────────────────────────────────────────
@@ -492,7 +529,7 @@ async function settingsPage() {
       o.value = d.deviceId; o.textContent = d.label || 'Microphone';
       mic.append(o);
     }
-    mic.value = settings.micDeviceId;
+    if (devs.some((d) => d.deviceId === settings.micDeviceId)) mic.value = settings.micDeviceId;
     if (devs.some((d) => d.label)) $('#mic-help').remove();
   } catch { /* no device list */ }
 }

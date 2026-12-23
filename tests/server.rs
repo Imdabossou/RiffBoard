@@ -382,6 +382,13 @@ async fn leaderboard_checks() {
         .0;
         assert_eq!(s, 400, "{name:?}");
     }
+    // A name that is refused doesn't cost the player their run: with a good
+    // one the same ticket gets as far as the elapsed-time check.
+    let (_, r) = post(b, "/api/runs", json!({"filename": song})).await;
+    let submit = |name: &str| json!({"run_id": r["run_id"], "name": name, "hits": 50, "misses": 8, "best_streak": 10});
+    assert_eq!(post(b, "/api/scores", submit("")).await.0, 400);
+    assert_eq!(post(b, "/api/scores", submit("...")).await.0, 400);
+    assert_eq!(post(b, "/api/scores", submit("Riffer")).await.0, 422);
     let (_, board) = reqwest::get(format!(
         "{b}/api/scores/{}",
         song.replace(' ', "%20").replace('/', "%2F")
@@ -438,6 +445,78 @@ async fn admin_routes_need_the_token() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("No scores yet"));
+
+    // Wiping one part's board: a mistyped part must not wipe them all.
+    let db = rusqlite::Connection::open(srv.config.0.join("leaderboard.db")).unwrap();
+    for part in 0..2 {
+        db.execute(
+            "INSERT INTO scores (filename, arrangement, name, name_key, score, accuracy, hits, misses,
+             best_streak, created_at, ip_hash) VALUES ('a.feedpak', ?1, 'A', 'a', 1, 1, 1, 0, 1, 0, '')",
+            [part],
+        )
+        .unwrap();
+    }
+    let left = || -> i64 {
+        db.query_row("SELECT COUNT(*) FROM scores", [], |r| r.get(0))
+            .unwrap()
+    };
+    let wipe = |part: &str| {
+        Command::new(env!("CARGO_BIN_EXE_riffboard"))
+            .args(["admin", "wipe", "a.feedpak", part])
+            .env("CONFIG_DIR", &srv.config.0)
+            .env("PORT", port)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(!wipe("O"));
+    assert_eq!(left(), 2);
+    let r = c
+        .post(format!("{}/api/admin/scores/wipe", srv.base))
+        .header("x-riffboard-admin", token.trim())
+        .json(&json!({"filename": "a.feedpak", "arrangement": "0"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 400);
+    assert_eq!(left(), 2);
+    assert!(wipe("0"));
+    assert_eq!(left(), 1);
+}
+
+#[test]
+fn a_bad_listen_address_stops_the_server() {
+    // It must not quietly listen on every interface instead.
+    let config = tempdir::Dir::new("host");
+    let out = Command::new(env!("CARGO_BIN_EXE_riffboard"))
+        .env("CONFIG_DIR", &config.0)
+        .env("HOST", "my-host")
+        .env("PORT", "0")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+}
+
+#[tokio::test]
+async fn packs_from_anywhere_are_safe_to_serve() {
+    let srv = start("packs").await;
+    let lib = srv.config.0.join("library/Another Artist/Dir Song.feedpak");
+    std::fs::write(lib.join("page.html"), "<script>alert(1)</script>").unwrap();
+    let url = |p: &str| format!("{}/api/pack/Another%20Artist/{p}", srv.base);
+    let r = reqwest::get(url("Dir%20Song.feedpak/file/page.html"))
+        .await
+        .unwrap();
+    assert_eq!(
+        r.headers()["content-security-policy"],
+        "default-src 'none'; sandbox"
+    );
+    // The extension counts in any case, for files as for the library.
+    std::fs::rename(&lib, lib.with_file_name("Loud.FEEDPAK")).unwrap();
+    let r = reqwest::get(url("Loud.FEEDPAK/file/manifest.yaml"))
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
 }
 
 #[tokio::test]

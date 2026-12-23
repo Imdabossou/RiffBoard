@@ -23,7 +23,8 @@ export async function fetchChart(filename, arrangement) {
     try { msg = (await r.json()).error || msg; } catch { /* not JSON */ }
     throw new Error(msg);
   }
-  return r.text();
+  // Composed accents ("é" as one character), which is what the game can draw.
+  return (await r.text()).normalize('NFC');
 }
 
 /**
@@ -51,7 +52,9 @@ class Clock {
     } else {
       heard = ctx.currentTime - (ctx.outputLatency || ctx.baseLatency || 0);
     }
-    return heard - this.start;
+    // Nobody hears what isn't rendered yet: while the audio is held up (still
+    // starting, or a phone call took it), the song waits with it.
+    return Math.min(heard, ctx.currentTime + 0.05) - this.start;
   }
 
   /** Smoothed song time for drawing at `perfNow` (rAF timestamp). */
@@ -71,18 +74,24 @@ class Clock {
 export class Session {
   /**
    * @param {HTMLCanvasElement} canvas
+   * Create it in a click handler: phones only let audio start from one.
    * @param {object} opts {speed, lowStringBottom, sensitivity, visualOffsetMs, micOffsetMs, quality, micDeviceId}
    */
   constructor(canvas, opts) {
     this.canvas = canvas;
     this.opts = opts;
-    this.ctx = null;
+    this.ctx = new AudioContext({ latencyHint: 'interactive' });
+    this.ctx.resume().catch(() => {});
+    this.ctx.onstatechange = () => { if (this.ctx.state !== 'running' && this.clock.running) this.onInterrupt?.(); };
+    this.clock = new Clock(this.ctx);
+    this.dead = false;
     this.game = null;
     this.buffers = [];
     this.sources = [];
     this.raf = 0;
     this.ended = false;
     this.onEnd = null;
+    this.onInterrupt = null;
     this.mic = null;
     this.cssW = canvas.clientWidth || 1;
     this.cssH = canvas.clientHeight || 1;
@@ -96,7 +105,20 @@ export class Session {
     });
     this.ro.observe(canvas);
     this.updateDpr();
+    // The browser may take the graphics away (a phone short of memory, a
+    // driver reset) and give them back later.
+    this.onLost = (e) => { e.preventDefault(); this.onInterrupt?.(); };
+    this.onRestored = () => {
+      if (!this.game) return;
+      this.game.restore_graphics();
+      if (this.backdrop) this.game.set_backdrop(this.backdrop);
+    };
+    canvas.addEventListener('webglcontextlost', this.onLost);
+    canvas.addEventListener('webglcontextrestored', this.onRestored);
   }
+
+  /** Stops work that outlived the session (the player left while loading). */
+  check() { if (this.dead) throw new Error('Cancelled'); }
 
   updateDpr() {
     const d = window.devicePixelRatio || 1;
@@ -108,9 +130,12 @@ export class Session {
   async load(filename, arrangement, onStage) {
     onStage('Starting the game');
     await loadWasm();
+    this.check();
     this.game = new Game(this.canvas);
     onStage('Loading the chart');
-    this.info = JSON.parse(this.game.load(await fetchChart(filename, arrangement)));
+    const chart = await fetchChart(filename, arrangement);
+    this.check();
+    this.info = JSON.parse(this.game.load(chart));
     this.game.set_speed(this.opts.speed);
     this.game.set_low_string_bottom(!!this.opts.lowStringBottom);
     this.game.set_lefty(!!this.opts.lefty);
@@ -122,12 +147,12 @@ export class Session {
         const img = new Image();
         img.src = this.opts.backdropUrl;
         await img.decode();
-        this.game.set_backdrop(img);
+        this.game?.set_backdrop(img);
+        this.backdrop = img;
       } catch { /* no backdrop: plain dark stage */ }
     }
+    this.check();
 
-    this.ctx = new AudioContext({ latencyHint: 'interactive' });
-    this.clock = new Clock(this.ctx);
     let stems = this.info.stems.filter((s) => s.default);
     if (!stems.length && this.info.stems.length) stems = [this.info.stems[0]];
     const urls = stems.length ? stems.map((s) => s.url) : (this.info.audio_url ? [this.info.audio_url] : []);
@@ -138,6 +163,7 @@ export class Session {
       if (!r.ok) throw new Error('Could not load the audio');
       return this.ctx.decodeAudioData(await r.arrayBuffer());
     }));
+    this.check();
     const audioEnd = Math.max(...this.buffers.map((b) => b.duration));
     this.endT = Math.max(this.info.last_event + 1.5, Math.min(audioEnd, (this.info.duration || audioEnd) + 0.5));
     this.leadIn = this.info.first_event < 3 ? 3 - Math.max(0, this.info.first_event) + 0.5 : 1;
@@ -147,33 +173,46 @@ export class Session {
 
   /** Asks for the microphone and starts judging. Throws if refused. */
   async enableMic() {
-    const constraints = {
-      audio: {
-        echoCancellation: false, noiseSuppression: false, autoGainControl: false,
-        ...(this.opts.micDeviceId ? { deviceId: { exact: this.opts.micDeviceId } } : {}),
-      },
-    };
+    // Both channels: on an interface the instrument may be in either socket.
+    const plain = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 2 } };
+    const id = this.opts.micDeviceId;
     let stream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia(constraints);
+      stream = await navigator.mediaDevices.getUserMedia({ audio: id ? { ...plain, deviceId: { exact: id } } : plain });
     } catch (e) {
-      if (this.opts.micDeviceId) stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
-      else throw e;
+      // The chosen microphone is unplugged: use the default one.
+      if (!id || !['OverconstrainedError', 'NotFoundError'].includes(e.name)) throw e;
+      stream = await navigator.mediaDevices.getUserMedia({ audio: plain });
     }
-    await this.ctx.audioWorklet.addModule(new URL('./mic-worklet.js', import.meta.url));
+    try {
+      this.check();
+      await this.ctx.audioWorklet.addModule(new URL('./mic-worklet.js', import.meta.url));
+      this.check();
+      this.connectMic(stream);
+    } catch (e) {
+      stream.getTracks().forEach((t) => t.stop()); // never leave it listening
+      throw e;
+    }
+  }
+
+  connectMic(stream) {
     const src = this.ctx.createMediaStreamSource(stream);
     const node = new AudioWorkletNode(this.ctx, 'riffboard-mic', { numberOfInputs: 1, numberOfOutputs: 0 });
     src.connect(node);
     const track = stream.getAudioTracks()[0];
     const inLat = (track.getSettings && track.getSettings().latency) || 0.01;
-    const outLat = this.ctx.outputLatency || this.ctx.baseLatency || 0;
+    const shift = inLat + (this.opts.micOffsetMs || 0) / 1000;
     // Mic samples are stamped with the render clock; what the player heard
     // (and played along to) was rendered `outLat` earlier, and the sound
-    // reaches the worklet `inLat` after it was played.
-    this.micShift = outLat + inLat + (this.opts.micOffsetMs || 0) / 1000;
+    // reaches the worklet `inLat` after it was played. Browsers only know the
+    // output latency once sound is playing, so keep following it, smoothly.
+    let outLat = this.ctx.outputLatency || this.ctx.baseLatency || 0;
     node.port.onmessage = (e) => {
       const { buf, t } = e.data;
-      if (this.clock.running) this.game.mic(buf, t - this.clock.start - this.micShift);
+      if (this.clock.running) {
+        outLat += ((this.ctx.outputLatency || this.ctx.baseLatency || 0) - outLat) * 0.05;
+        this.game.mic(buf, t - this.clock.start - outLat - shift);
+      }
       node.port.postMessage(buf, [buf.buffer]);
     };
     this.game.enable_mic(this.ctx.sampleRate);
@@ -183,7 +222,7 @@ export class Session {
   /** Starts (or resumes) playback at song time `from`. */
   play(from) {
     const ctx = this.ctx;
-    if (ctx.state === 'suspended') ctx.resume();
+    if (ctx.state !== 'running') ctx.resume().catch(() => {});
     this.stopSources();
     const at = ctx.currentTime + 0.08;
     const start = at - from; // ctx time of song time 0
@@ -244,6 +283,11 @@ export class Session {
   }
 
   destroy() {
+    this.dead = true;
+    this.clock.running = false;
+    this.ctx.onstatechange = null;
+    this.canvas.removeEventListener('webglcontextlost', this.onLost);
+    this.canvas.removeEventListener('webglcontextrestored', this.onRestored);
     cancelAnimationFrame(this.raf);
     this.raf = 0;
     this.stopSources();
@@ -253,7 +297,7 @@ export class Session {
       this.mic.node.port.onmessage = null;
       this.mic.src.disconnect();
     }
-    this.ctx?.close();
+    this.ctx.close().catch(() => {});
     this.game?.free();
     this.game = null;
   }

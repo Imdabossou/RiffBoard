@@ -49,6 +49,11 @@ fn main() {
 
 async fn serve() {
     let cfg = config::Config::from_env();
+    // Never fall back to every interface when a narrower one was asked for.
+    let Some(host) = cfg.host else {
+        tracing::error!("HOST must be an IP address (or localhost)");
+        std::process::exit(1);
+    };
     if let Err(e) = std::fs::create_dir_all(&cfg.config_dir) {
         tracing::error!("can't create CONFIG_DIR {}: {e}", cfg.config_dir.display());
         std::process::exit(1);
@@ -59,9 +64,7 @@ async fn serve() {
     });
     let token = util::random_token(32);
     store::write_private(&cfg.config_dir.join("admin.token"), &format!("{token}\n"));
-    let addr: SocketAddr = format!("{}:{}", cfg.host, cfg.port)
-        .parse()
-        .unwrap_or_else(|_| ([0, 0, 0, 0], cfg.port).into());
+    let addr = SocketAddr::new(host, cfg.port);
     let rescan_every = std::time::Duration::from_secs(cfg.rescan_secs);
     let state = Arc::new(web::AppState::new(cfg, store, token));
 

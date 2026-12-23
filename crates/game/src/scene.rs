@@ -5,6 +5,7 @@
 //! vectors have grown to their working size.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 
 use riffboard_core::chart::{Chart, Note};
 
@@ -20,13 +21,19 @@ pub const STYLE_RIBBON: f32 = 2.0;
 pub const GLYPH_FLOATS: usize = 14;
 
 pub const ATLAS_COLS: usize = 16;
-pub const ATLAS_ROWS: usize = 7;
+pub const ATLAS_ROWS: usize = 24;
+/// Pixels per (square) atlas cell.
+pub const ATLAS_CELL: u32 = 64;
 /// Atlas cell holding a solid white square (row 6, col 0).
 pub const CELL_SOLID: usize = 96;
 /// Atlas cell holding a soft round glow (row 6, col 1).
 pub const CELL_GLOW: usize = 97;
 /// Atlas cell holding a ring (row 6, col 2).
 pub const CELL_RING: usize = 98;
+/// First atlas cell for the song's own characters beyond ASCII.
+pub const CELL_EXTRA: usize = 7 * ATLAS_COLS;
+/// How many of those fit.
+pub const EXTRA_MAX: usize = ATLAS_COLS * ATLAS_ROWS - CELL_EXTRA;
 
 /// String colours, lowest string first (the usual tab colour order).
 pub const STRING_RGB: [[f32; 3]; 8] = [
@@ -82,15 +89,64 @@ impl Default for Options {
     }
 }
 
-/// Glyph advance widths, as a fraction of the cell height, for ASCII 32..128.
+/// Glyph advance widths, as a fraction of the cell height.
 #[derive(Clone, Debug)]
 pub struct Font {
+    /// ASCII 32..128.
     pub adv: [f32; 96],
+    /// The song's other characters, sorted; the `i`th is in atlas cell
+    /// `CELL_EXTRA + i`.
+    pub extra: Vec<(char, f32)>,
+}
+
+impl Font {
+    /// Atlas cell and advance of a character (`?` if the atlas lacks it).
+    fn glyph(&self, c: char) -> (usize, f32) {
+        let ascii = |c: u8| {
+            let g = (c - 32) as usize;
+            (g, self.adv[g])
+        };
+        if c.is_whitespace() || c.is_control() {
+            return ascii(b' ');
+        }
+        if c.is_ascii_graphic() {
+            return ascii(c as u8);
+        }
+        match self.extra.binary_search_by_key(&c, |e| e.0) {
+            Ok(i) => (CELL_EXTRA + i, self.extra[i].1),
+            Err(_) => ascii(b'?'),
+        }
+    }
+}
+
+/// The characters beyond ASCII that a chart's lyrics, sections and chord
+/// names use, sorted (the most used ones, if there are too many to fit).
+pub fn extra_glyphs(chart: &Chart) -> Vec<char> {
+    let mut used: HashMap<char, usize> = HashMap::new();
+    let words = chart.lyrics.iter().flat_map(|l| &l.words).map(|w| &w.text);
+    let sections = chart.sections.iter().map(|s| &s.name);
+    for c in words
+        .chain(sections)
+        .chain(&chart.chord_names)
+        .flat_map(|s| s.chars())
+        .filter(|c| !c.is_ascii() && !c.is_whitespace() && !c.is_control())
+    {
+        *used.entry(c).or_default() += 1;
+    }
+    let mut v: Vec<(char, usize)> = used.into_iter().collect();
+    v.sort_by_key(|&(c, n)| (std::cmp::Reverse(n), c));
+    v.truncate(EXTRA_MAX);
+    let mut v: Vec<char> = v.into_iter().map(|(c, _)| c).collect();
+    v.sort_unstable();
+    v
 }
 
 impl Default for Font {
     fn default() -> Self {
-        Font { adv: [0.6; 96] }
+        Font {
+            adv: [0.6; 96],
+            extra: Vec::new(),
+        }
     }
 }
 
@@ -235,13 +291,18 @@ fn add3(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] {
 fn cell_uv(cell: usize) -> [f32; 4] {
     let (cx, cy) = ((cell % ATLAS_COLS) as f32, (cell / ATLAS_COLS) as f32);
     let (w, h) = (1.0 / ATLAS_COLS as f32, 1.0 / ATLAS_ROWS as f32);
-    // Half-texel-ish inset to avoid bleeding from neighbours.
-    let e = 0.002;
+    // An inset of a texel or two, to avoid bleeding from neighbours. The solid
+    // square is read from its middle, so stretched bars keep sharp ends.
+    let (ex, ey) = if cell == CELL_SOLID {
+        (0.45 * w, 0.45 * h)
+    } else {
+        (0.032 * w, 0.014 * h)
+    };
     [
-        cx * w + e,
-        cy * h + e,
-        (cx + 1.0) * w - e,
-        (cy + 1.0) * h - e,
+        cx * w + ex,
+        cy * h + ey,
+        (cx + 1.0) * w - ex,
+        (cy + 1.0) * h - ey,
     ]
 }
 
@@ -281,12 +342,10 @@ pub enum Align {
 
 /// Width of `s` at cell height `h`.
 pub fn text_width(font: &Font, s: &str, h: f32) -> f32 {
-    s.bytes()
-        .map(|b| font.adv[(b.clamp(32, 127) - 32) as usize] * h)
-        .sum()
+    s.chars().map(|c| font.glyph(c).1 * h).sum()
 }
 
-/// Lays out ASCII text. Cells are square (`h` x `h`), advances from the font.
+/// Lays out one line of text. Cells are square (`h` x `h`), advances from the font.
 #[allow(clippy::too_many_arguments)]
 fn push_text(
     v: &mut Vec<f32>,
@@ -307,10 +366,10 @@ fn push_text(
         Align::Centre => pos[0] - w / 2.0,
         Align::Right => pos[0] - w,
     };
-    for b in s.bytes() {
-        let g = (b.clamp(32, 127) - 32) as usize;
-        let a = font.adv[g] * h;
-        if b != b' ' {
+    for c in s.chars() {
+        let (g, a) = font.glyph(c);
+        let a = a * h;
+        if g != 0 {
             let gx = x + a / 2.0;
             let gx = if flip { 2.0 * pos[0] - gx } else { gx };
             push_glyph(v, [gx, pos[1], pos[2]], [h, h], g, col, hud);
@@ -1602,6 +1661,52 @@ mod tests {
         assert_eq!(nav_seek(&c, 40.0, 1000.0, 1.0, 500.0, 300.0), None);
         c.sections.clear();
         assert_eq!(at(&c, 0.5), None);
+    }
+
+    #[test]
+    fn text_beyond_ascii_has_glyphs() {
+        let mut c = chart();
+        c.chord_names = vec!["F\u{266f}m".into()];
+        c.lyrics = vec![riffboard_core::chart::LyricLine {
+            start: 0.0,
+            end: 1.0,
+            words: vec![riffboard_core::chart::LyricWord {
+                time: 0.0,
+                dur: 1.0,
+                text: "don\u{2019}t caf\u{e9} ".into(),
+            }],
+        }];
+        let chars = extra_glyphs(&c);
+        assert_eq!(chars, vec!['\u{e9}', '\u{2019}', '\u{266f}']);
+        let font = Font {
+            extra: chars.iter().map(|&c| (c, 0.5)).collect(),
+            ..Font::default()
+        };
+        // One glyph per character, not per byte.
+        assert_eq!(font.glyph('\u{2019}'), (CELL_EXTRA + 1, 0.5));
+        assert!((text_width(&font, "caf\u{e9}", 1.0) - 2.3).abs() < 1e-6);
+        let mut v = Vec::new();
+        push_text(
+            &mut v,
+            &font,
+            "\u{e9} x",
+            [0.0; 3],
+            1.0,
+            [1.0; 4],
+            Align::Left,
+            true,
+        );
+        assert_eq!(v.len() / GLYPH_FLOATS, 2);
+        // One that isn't in the atlas is a question mark.
+        assert_eq!(font.glyph('\u{4e00}').0, (b'?' - 32) as usize);
+        // More than fit: the most used are kept.
+        c.lyrics[0].words[0].text = (0..EXTRA_MAX as u32 + 50)
+            .filter_map(|i| char::from_u32(0x4e00 + i))
+            .chain("\u{e9}\u{e9}".chars())
+            .collect();
+        let chars = extra_glyphs(&c);
+        assert_eq!(chars.len(), EXTRA_MAX);
+        assert!(chars.contains(&'\u{e9}'));
     }
 
     #[test]

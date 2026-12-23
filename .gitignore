@@ -9,6 +9,9 @@
 /library
 /.config
 
+# Leftovers of local tools (the project has no npm dependencies)
+node_modules/
+
 # Editors and OS
 .vscode/
 .idea/

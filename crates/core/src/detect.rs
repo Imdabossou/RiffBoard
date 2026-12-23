@@ -12,6 +12,9 @@
 //!    still ringing from earlier does not count).
 //!
 //! Muted and harmonic notes are judged on 1 and 3 only.
+//!
+//! All three only ever go from "not yet" to "yes" inside a window, so a hit is
+//! reported (`Judge::hear`) the moment they hold; a miss when the window closes.
 
 use crate::fft::Fft;
 use crate::judge::{EARLY, Judge, LATE};
@@ -71,7 +74,13 @@ struct Acc {
 }
 
 pub struct Detector {
+    /// Rate the detector works at: the input's, or a whole fraction of it.
     sample_rate: f64,
+    /// Input samples averaged into one (above 1 for 96 kHz interfaces and the
+    /// like: bass notes need the finer bins of a lower rate).
+    step: usize,
+    /// The average being built: sum and count.
+    part: (f32, usize),
     fft: Fft,
     ring: Vec<f32>,
     frame: Vec<f32>,
@@ -79,20 +88,23 @@ pub struct Detector {
     write: usize,
     since_hop: usize,
     filled: usize,
-    /// Song time of the newest sample.
-    newest: f64,
     floor: f32,
     acc: Vec<Acc>,
     cursor: usize,
     pub sensitivity: Sensitivity,
+    /// The song's tuning offset from A440, in cents.
+    pub cents: f64,
     /// Last frame's input level relative to the noise floor (for a meter).
     pub level: f32,
 }
 
 impl Detector {
     pub fn new(sample_rate: f64, events: usize) -> Detector {
+        let step = ((sample_rate / 48000.0).round() as usize).max(1);
         Detector {
-            sample_rate,
+            sample_rate: sample_rate / step as f64,
+            step,
+            part: (0.0, 0),
             fft: Fft::new(N),
             ring: vec![0.0; N],
             frame: vec![0.0; N],
@@ -100,11 +112,11 @@ impl Detector {
             write: 0,
             since_hop: 0,
             filled: 0,
-            newest: f64::NEG_INFINITY,
             floor: 1e-6,
             acc: vec![Acc::default(); events],
             cursor: 0,
             sensitivity: Sensitivity::default(),
+            cents: 0.0,
             level: 0.0,
         }
     }
@@ -115,28 +127,32 @@ impl Detector {
         self.cursor = judge.events.partition_point(|e| e.time + LATE < t);
         self.filled = 0;
         self.since_hop = 0;
-        self.newest = f64::NEG_INFINITY;
+        self.part = (0.0, 0);
     }
 
     /// Feed microphone samples. `t_first` is the song time of `samples[0]`
     /// (already corrected for input latency). Judges events as their windows close.
     pub fn push(&mut self, samples: &[f32], t_first: f64, judge: &mut Judge) {
         let dt = 1.0 / self.sample_rate;
+        let dt_in = dt / self.step as f64;
         for (k, &x) in samples.iter().enumerate() {
+            self.part = (self.part.0 + x, self.part.1 + 1);
+            if self.part.1 < self.step {
+                continue;
+            }
+            let x = self.part.0 / self.step as f32;
+            self.part = (0.0, 0);
             self.ring[self.write] = x;
             self.write = (self.write + 1) % N;
             self.filled = (self.filled + 1).min(N);
             self.since_hop += 1;
             if self.since_hop >= HOP && self.filled == N {
                 self.since_hop = 0;
-                let t_new = t_first + k as f64 * dt;
+                let t_new = t_first + k as f64 * dt_in;
                 // Centre of the frame.
                 let t = t_new - (N as f64 / 2.0) * dt;
                 self.analyse(t, judge);
             }
-        }
-        if !samples.is_empty() {
-            self.newest = t_first + (samples.len() - 1) as f64 * dt;
         }
     }
 
@@ -199,8 +215,9 @@ impl Detector {
                         }
                     }
                 }
+                let (in_window, pitches, pitched) = (t >= e.time - EARLY, e.midis.len(), e.pitched);
                 let acc = &mut self.acc[i];
-                if t < e.time - EARLY {
+                if !in_window {
                     acc.pre_min = if acc.pre_seen {
                         acc.pre_min.min(total)
                     } else {
@@ -211,6 +228,10 @@ impl Detector {
                     acc.best = acc.best.max(total);
                     acc.loud |= loud;
                     acc.clear |= clear;
+                    let acc = *acc;
+                    if self.decide(&acc, pitches, pitched) {
+                        judge.hear(i);
+                    }
                 }
             }
             i += 1;
@@ -242,7 +263,7 @@ impl Detector {
     /// frets apart, higher ones are sharp.
     fn salience(&self, midi: f64) -> f32 {
         let bin_hz = self.sample_rate / N as f64;
-        let f0 = freq(midi, 0.0);
+        let f0 = freq(midi, self.cents);
         let last = self.mag.len() - 2;
         let mut sum = 0.0f32;
         for h in 1..=HARMONICS {
@@ -350,6 +371,71 @@ mod tests {
         // Plucked twice: both hit.
         render(&mut a, 33.0, 1.6, 0.3);
         assert_eq!(run(&c, &a), vec![Some(true), Some(true)]);
+    }
+
+    #[test]
+    fn hits_are_heard_before_the_window_closes() {
+        let c = chart(&[(1.0, 0, 5), (1.8, 1, 5)]);
+        let mut a = vec![0.0f32; (2.5 * SR) as usize];
+        noise(&mut a, 0.002);
+        render(&mut a, 33.0, 1.0, 0.3);
+        let mut j = Judge::new(&c);
+        let mut d = Detector::new(SR, j.events.len());
+        let mut heard_at = None;
+        for (k, block) in a.chunks(128).enumerate() {
+            let t = (k * 128) as f64 / SR;
+            d.push(block, t, &mut j);
+            if heard_at.is_none() && j.events[0].heard {
+                heard_at = Some(t);
+                assert_eq!(j.tally.hits, 0);
+            }
+        }
+        let t = heard_at.expect("heard");
+        assert!((1.0..1.12).contains(&t), "heard at {t}");
+        assert!(!j.events[1].heard, "the silent one is not");
+        assert_eq!((j.tally.hits, j.tally.misses), (1, 1));
+    }
+
+    #[test]
+    fn follows_the_songs_tuning_offset() {
+        // A song recorded half a semitone flat, played in tune with it.
+        let c = chart(&[(1.0, 0, 5), (1.8, 1, 5)]);
+        let mut a = vec![0.0f32; (2.5 * SR) as usize];
+        noise(&mut a, 0.002);
+        render(&mut a, 32.5, 1.0, 0.3);
+        render(&mut a, 37.5, 1.8, 0.3);
+        let hits = |cents: f64| {
+            let mut j = Judge::new(&c);
+            let mut d = Detector::new(SR, j.events.len());
+            d.cents = cents;
+            for (k, block) in a.chunks(128).enumerate() {
+                d.push(block, (k * 128) as f64 / SR, &mut j);
+            }
+            j.tally.hits
+        };
+        assert_eq!(hits(-50.0), 2);
+        assert_eq!(hits(0.0), 0);
+    }
+
+    #[test]
+    fn high_sample_rates_judge_the_same() {
+        let c = chart(&[(1.0, 0, 5), (2.0, 1, 5), (3.0, 2, 5)]);
+        let mut a = vec![0.0f32; (4.0 * SR) as usize];
+        noise(&mut a, 0.002);
+        render(&mut a, 33.0, 1.0, 0.3);
+        render(&mut a, 37.0, 2.0, 0.3); // wrong fret
+        for rate in [1usize, 2, 4] {
+            // Same sound at 48, 96 and 192 kHz.
+            let hi: Vec<f32> = a.iter().flat_map(|&x| vec![x; rate]).collect();
+            let sr = SR * rate as f64;
+            let mut j = Judge::new(&c);
+            let mut d = Detector::new(sr, j.events.len());
+            for (k, block) in hi.chunks(1024).enumerate() {
+                d.push(block, (k * 1024) as f64 / sr, &mut j);
+            }
+            let r: Vec<_> = j.events.iter().map(|e| e.result).collect();
+            assert_eq!(r, vec![Some(true), Some(false), Some(false)], "x{rate}");
+        }
     }
 
     #[test]

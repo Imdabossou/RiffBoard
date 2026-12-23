@@ -149,8 +149,12 @@ pub fn run(args: &[String]) -> i32 {
             }
             "wipe" if args.len() > 1 => {
                 let mut body = json!({"filename": args[1]});
-                if let Some(a) = args.get(2).and_then(|a| a.parse::<i64>().ok()) {
-                    body["arrangement"] = json!(a);
+                // A typo here must not fall through to "clear every part".
+                if let Some(a) = args.get(2) {
+                    let n: u32 = a.parse().map_err(|_| {
+                        format!("not a part number: {a} (they start at 0; leave it out for all)")
+                    })?;
+                    body["arrangement"] = json!(n);
                 }
                 let r = call("POST", "/api/admin/scores/wipe", Some(&body))?;
                 println!("Removed {} score(s).", r["removed"]);

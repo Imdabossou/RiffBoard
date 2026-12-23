@@ -284,12 +284,11 @@ pub fn stamp(pack: &Path) -> Option<(f64, u64)> {
             size += m.len();
         }
     };
-    for name in ["manifest.yaml", "manifest.yml", "drum_tab.json"] {
-        visit(pack.join(name));
-    }
-    if let Ok(rd) = fs::read_dir(pack.join("arrangements")) {
-        for e in rd.flatten() {
-            if e.path().extension().is_some_and(|x| x == "json") {
+    // The manifest, charts, lyrics and timeline (all of which a chart is made from).
+    for dir in [pack.to_path_buf(), pack.join("arrangements")] {
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let ext = e.path().extension().map(|x| x.to_ascii_lowercase());
+            if ext.is_some_and(|x| ["yaml", "yml", "json", "jsonc"].iter().any(|k| x == *k)) {
                 visit(e.path());
             }
         }
@@ -313,6 +312,12 @@ pub struct UnpackCache {
 impl UnpackCache {
     pub fn new(root: PathBuf, cap_bytes: u64) -> Self {
         let _ = fs::create_dir_all(&root);
+        // Half-unpacked copies left by a crash (nothing else is running yet).
+        for e in fs::read_dir(&root).into_iter().flatten().flatten() {
+            if e.file_name().to_string_lossy().starts_with('.') {
+                let _ = fs::remove_dir_all(e.path());
+            }
+        }
         Self {
             root,
             cap_bytes,

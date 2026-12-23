@@ -7,6 +7,33 @@ the fork is in [its repository](https://github.com/got-feedback/feedBack).
 
 ## [Unreleased]
 
+### Fixed
+
+- A blank, too long or refused name no longer costs you your score: the run is only used up once the name is accepted.
+- Hits light up and throw sparks as soon as the note is heard. They used to wait until the note's time window had closed, by when the sparks were nearly over. Scoring is unchanged.
+- Lyrics, section names and chord names with accents, curly quotes or other alphabets are drawn properly.
+- Songs recorded off A440 are judged at the song's own pitch (the chart's cent offset was ignored), and six-string basses are tuned as basses.
+- An instrument plugged into the second input of an audio interface is heard, and 96 and 192 kHz interfaces keep the detector's accuracy on low notes.
+- Songs start on iPhones and iPads, where sound may only start from a tap. If a call or the system takes the audio or the graphics away, the song pauses instead of running on.
+- The microphone is always released if starting a run fails or is cancelled.
+- Loading can be cancelled, going back leaves the song, and Space presses the button that has focus instead of always resuming.
+- A slow answer no longer draws over the page you have moved on to, and a mangled link opens the home page instead of a blank one.
+- `admin wipe` with a mistyped part number is refused. It used to clear every part of the song.
+- Packs named `.FEEDPAK` play, edits to a folder pack's lyrics or timeline are picked up, and half-unpacked songs left by a crash are cleaned up.
+
+### Security
+
+- `serde_json` updated for RUSTSEC-2026-0650 (a crafted request could overflow the stack), RUSTSEC-2026-0649 and RUSTSEC-2026-0659.
+- With `X-Forwarded-For`, the address your proxy added is used. The first one in the list, which a visitor can make up, used to count, so rate limits could be dodged.
+- IPv6 visitors are rate-limited by network, not by single address.
+- A `HOST` that isn't an IP address stops the server; it used to listen on every interface instead.
+- One failing request can no longer take the whole server down, and chart times are kept within a day.
+- Files inside a pack are served sandboxed, so a page hidden in one can't run scripts as the site.
+
+### Changed
+
+- Dependencies updated. A third-party `node_modules` folder that was committed by mistake is gone.
+
 ## [0.4.1] - 2026-11-26
 
 ### Security

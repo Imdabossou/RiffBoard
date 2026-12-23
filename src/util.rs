@@ -39,7 +39,12 @@ pub fn as_f64(v: Option<&Value>, default: f64) -> f64 {
     match v {
         Some(Value::Number(n)) => n.as_f64().unwrap_or(default),
         Some(Value::Bool(b)) => f64::from(u8::from(*b)),
-        Some(Value::String(s)) => s.trim().parse().unwrap_or(default),
+        Some(Value::String(s)) => s
+            .trim()
+            .parse()
+            .ok()
+            .filter(|x: &f64| x.is_finite())
+            .unwrap_or(default),
         _ => default,
     }
 }

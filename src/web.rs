@@ -91,7 +91,6 @@ impl RateLimiter {
     }
 }
 
-// Leaderboard tunables (see README "Score checks").
 // Leaderboard rules are shared with the game (crates/core/src/rules.rs).
 use riffboard_core::rules::{MIN_ELAPSED_FRACTION, check_result};
 const RUN_TTL_EXTRA_S: u64 = 900;
@@ -182,7 +181,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/favicon.ico", get(favicon))
         .route(
             "/robots.txt",
-            get(|| async { "User-agent: *\nDisallow: /api/\nDisallow: /ws/\n" }),
+            get(|| async { "User-agent: *\nDisallow: /api/\n" }),
         )
         .route("/static/{*path}", get(static_file))
         .route("/api/version", get(version))
@@ -329,7 +328,11 @@ async fn song(State(s): S, Path(rest): Path<String>, headers: HeaderMap) -> Resp
         .strip_suffix("/art")
         .filter(|f| pack::is_pack(FsPath::new(f)))
     {
-        return art(&s, f, &headers);
+        // Reads and hashes an image: not on the threads that serve requests.
+        let (st, f) = (s.clone(), f.to_string());
+        return tokio::task::spawn_blocking(move || art(&st, &f, &headers))
+            .await
+            .unwrap_or_else(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "read failed"));
     }
     let Some((path, key)) = s.resolve(&rest) else {
         return err(StatusCode::NOT_FOUND, "File not found");
@@ -386,10 +389,12 @@ fn art(s: &AppState, filename: &str, headers: &HeaderMap) -> Response {
 }
 
 async fn pack_file(State(s): S, Path(rest): Path<String>, req: Request) -> Response {
+    let lower = rest.to_ascii_lowercase();
     let split = pack::PACK_EXTS
         .iter()
         .filter_map(|ext| {
-            rest.find(&format!("{ext}/file/"))
+            lower
+                .find(&format!("{ext}/file/"))
                 .map(|i| (i + ext.len(), ext.len()))
         })
         .min_by_key(|x| x.0);
@@ -410,7 +415,16 @@ async fn pack_file(State(s): S, Path(rest): Path<String>, req: Request) -> Respo
         return err(StatusCode::NOT_FOUND, "not found");
     };
     match pack::resolve_in(&dir, rel).filter(|p| p.is_file() && !p.ends_with(".complete")) {
-        Some(target) => serve_file(target, req).await,
+        Some(target) => {
+            let mut r = serve_file(target, req).await;
+            // Packs come from elsewhere: a page inside one, opened directly,
+            // must not run scripts as this site.
+            r.headers_mut().insert(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("default-src 'none'; sandbox"),
+            );
+            r
+        }
         None => err(StatusCode::NOT_FOUND, "not found"),
     }
 }
@@ -453,7 +467,7 @@ async fn chart_json(
 
 // ── Leaderboard ──────────────────────────────────────────────────────────────
 
-/// The server-side checks on a finished run. Returns (score, accuracy).
+/// A whole number from a request, 0 to a million.
 fn count(v: Option<&Value>) -> Option<i64> {
     match v? {
         Value::Number(n) => n.as_i64().or_else(|| {
@@ -551,18 +565,8 @@ async fn submit_score(
     let Some(rid) = data.get("run_id").and_then(Value::as_str) else {
         return err(StatusCode::BAD_REQUEST, "missing run");
     };
-    let run = {
-        let mut runs = s.runs.lock().unwrap();
-        let now = Instant::now();
-        runs.retain(|_, r| r.expires > now);
-        runs.remove(rid)
-    };
-    let Some(run) = run.filter(|r| r.ip == ip) else {
-        return err(
-            StatusCode::CONFLICT,
-            "this run has expired - play it again to post a score",
-        );
-    };
+    // Everything the player can put right (a name that isn't allowed) is
+    // checked before the run is spent, so they can try again.
     let Some(name) = data
         .get("name")
         .and_then(Value::as_str)
@@ -571,7 +575,7 @@ async fn submit_score(
         return err(
             StatusCode::BAD_REQUEST,
             &format!(
-                "names are 1-{} letters, numbers, spaces or . ' _ -",
+                "names are 1-{} letters or numbers, with spaces or . ' _ - between",
                 store::NAME_MAX
             ),
         );
@@ -591,6 +595,21 @@ async fn submit_score(
     if streak > hits {
         return err(StatusCode::BAD_REQUEST, "invalid result");
     }
+    let run = {
+        let mut runs = s.runs.lock().unwrap();
+        let now = Instant::now();
+        runs.retain(|_, r| r.expires > now);
+        match runs.get(rid) {
+            Some(r) if r.ip == ip => runs.remove(rid),
+            _ => None,
+        }
+    };
+    let Some(run) = run else {
+        return err(
+            StatusCode::CONFLICT,
+            "this run has expired - play it again to post a score",
+        );
+    };
     let Some((path, key)) = s.resolve(&run.filename) else {
         return err(StatusCode::BAD_REQUEST, "unknown song");
     };
@@ -618,6 +637,8 @@ async fn submit_score(
         .store
         .add(&key, arr, &name, score, accuracy, hits, misses, streak, &ip)
     else {
+        // Not the player's fault: let them post it again.
+        s.runs.lock().unwrap().insert(rid.to_string(), run);
         return err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "could not save the score",
@@ -718,14 +739,18 @@ async fn admin_unban(State(s): S, Json(d): Json<Value>) -> Response {
 }
 
 async fn admin_wipe(State(s): S, Json(d): Json<Value>) -> Response {
+    // No arrangement means all of them; a bad one must not.
+    let arrangement = d.get("arrangement").filter(|a| !a.is_null());
+    let part = count(arrangement);
+    if arrangement.is_some() && part.is_none() {
+        return err(StatusCode::BAD_REQUEST, "invalid arrangement");
+    }
     match d
         .get("filename")
         .and_then(Value::as_str)
         .filter(|f| !f.is_empty())
     {
-        Some(f) => {
-            Json(json!({"removed": s.store.wipe(f, count(d.get("arrangement")))})).into_response()
-        }
+        Some(f) => Json(json!({"removed": s.store.wipe(f, part)})).into_response(),
         None => err(StatusCode::BAD_REQUEST, "filename required"),
     }
 }

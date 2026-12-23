@@ -9,8 +9,8 @@ use web_sys::{
 
 use crate::math::Mat4;
 use crate::scene::{
-    ATLAS_COLS, ATLAS_ROWS, BG, BOX_FLOATS, Batches, CELL_GLOW, CELL_RING, CELL_SOLID, Font,
-    GLYPH_FLOATS,
+    ATLAS_CELL, ATLAS_COLS, ATLAS_ROWS, BG, BOX_FLOATS, Batches, CELL_EXTRA, CELL_GLOW, CELL_RING,
+    CELL_SOLID, Font, GLYPH_FLOATS,
 };
 
 const BOX_VS: &str = r#"#version 300 es
@@ -241,7 +241,7 @@ fn upload(gl: &GL, layer: &mut Layer, data: &[f32]) {
 
 pub struct Renderer {
     gl: GL,
-    canvas: HtmlCanvasElement,
+    pub canvas: HtmlCanvasElement,
     box_prog: WebGlProgram,
     glyph_prog: WebGlProgram,
     u_box_vp: Option<WebGlUniformLocation>,
@@ -257,7 +257,7 @@ pub struct Renderer {
     text: Layer,
     glow: Layer,
     hud: Layer,
-    _atlas: WebGlTexture,
+    atlas: WebGlTexture,
     pub font: Font,
     bg_prog: WebGlProgram,
     bg_vao: WebGlVertexArrayObject,
@@ -347,7 +347,7 @@ impl Renderer {
             Ok(Layer { vao, buf, cap: 0 })
         };
 
-        let (atlas, font) = make_atlas(&gl)?;
+        let (atlas, font) = make_atlas(&gl, &[])?;
         let bg_prog = compile(&gl, BG_VS, BG_FS)?;
         let bg_vao = gl.create_vertex_array().ok_or("no vao")?;
         let u = |p: &WebGlProgram, n: &str| gl.get_uniform_location(p, n);
@@ -367,7 +367,7 @@ impl Renderer {
             hud: glyph_layer(&gl)?,
             box_prog,
             glyph_prog,
-            _atlas: atlas,
+            atlas,
             u_bg_tex: u(&bg_prog, "u_tex"),
             u_bg_scale: u(&bg_prog, "u_scale"),
             u_bg_base: u(&bg_prog, "u_base"),
@@ -469,6 +469,25 @@ impl Renderer {
 }
 
 impl Renderer {
+    /// Adds characters beyond ASCII (sorted, at most `EXTRA_MAX`) to the atlas,
+    /// in place of any added before.
+    pub fn set_extra_glyphs(&mut self, chars: &[char]) -> Result<(), JsValue> {
+        if self
+            .font
+            .extra
+            .iter()
+            .map(|e| e.0)
+            .eq(chars.iter().copied())
+        {
+            return Ok(());
+        }
+        let (atlas, font) = make_atlas(&self.gl, chars)?;
+        self.gl.delete_texture(Some(&self.atlas));
+        self.atlas = atlas;
+        self.font = font;
+        Ok(())
+    }
+
     /// Sets the backdrop from an image: drawn once, small and blurred, into a
     /// texture, so it costs one texture read per pixel per frame and no more.
     pub fn set_backdrop(&mut self, img: &web_sys::HtmlImageElement) -> Result<(), JsValue> {
@@ -526,10 +545,10 @@ impl Renderer {
     }
 }
 
-/// Draws ASCII 32..128 plus three sprites into a canvas with the system font
-/// and uploads it as a mipmapped alpha texture.
-fn make_atlas(gl: &GL) -> Result<(WebGlTexture, Font), JsValue> {
-    const CELL: u32 = 64;
+/// Draws ASCII 32..128, three sprites and the `extra` characters into a canvas
+/// with the system font and uploads it as a mipmapped alpha texture.
+fn make_atlas(gl: &GL, extra: &[char]) -> Result<(WebGlTexture, Font), JsValue> {
+    const CELL: u32 = ATLAS_CELL;
     let doc = web_sys::window()
         .ok_or("no window")?
         .document()
@@ -543,15 +562,21 @@ fn make_atlas(gl: &GL) -> Result<(WebGlTexture, Font), JsValue> {
     ctx.set_text_baseline("middle");
     ctx.set_fill_style_str("#fff");
     let mut font = Font::default();
-    for g in 0..96u32 {
-        let ch = char::from_u32(32 + g).unwrap_or(' ').to_string();
-        let (cx, cy) = (
-            (g % ATLAS_COLS as u32) * CELL,
-            (g / ATLAS_COLS as u32) * CELL,
-        );
+    // Draws a character in the middle of a cell and returns its advance.
+    let glyph = |cell: usize, ch: char| -> Result<f32, JsValue> {
+        let ch = ch.to_string();
+        let cx = (cell % ATLAS_COLS) as u32 * CELL;
+        let cy = (cell / ATLAS_COLS) as u32 * CELL;
         ctx.fill_text(&ch, (cx + CELL / 2) as f64, (cy + CELL / 2 + 2) as f64)?;
         let w = ctx.measure_text(&ch)?.width();
-        font.adv[g as usize] = ((w / CELL as f64) as f32 * 1.02).max(0.2);
+        Ok(((w / CELL as f64) as f32 * 1.02).max(0.2))
+    };
+    // (Cell 95 would be DEL, which has no picture.)
+    for g in 0..95u8 {
+        font.adv[g as usize] = glyph(g as usize, (32 + g) as char)?;
+    }
+    for (i, &c) in extra.iter().enumerate() {
+        font.extra.push((c, glyph(CELL_EXTRA + i, c)?));
     }
     let cell_xy = |c: usize| {
         (

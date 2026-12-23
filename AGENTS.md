@@ -50,6 +50,8 @@ tests/fixtures/    fixture feedpak library (make_fixtures.py rebuilds it)
 - Song time comes from the Web Audio output clock (`getOutputTimestamp`), smoothed per frame in `player.js` `Clock`. Never drive the highway from an `<audio>` element's `currentTime`.
 - The frame loop (`Session.loop` -> `Game::frame`) allocates nothing: `scene::build` refills reused `Vec`s (a test checks capacity stays fixed), HUD numbers are formatted on the stack, GPU buffers grow by powers of two. No `format!`/`collect` in per-frame paths.
 - Nothing touches the DOM during play. Score, streak, progress, section and mic level are drawn by the game. HTML overlays appear only when paused or finished.
+- `Session` is created inside the click handler: phones only let audio start from a user gesture. Every `await` while loading is followed by a check that the player hasn't left.
+- Lyrics, sections and chord names can use any script: `scene::extra_glyphs` collects the characters and the atlas is drawn with them when a chart loads.
 - Mic blocks are recycled between the worklet and the page (transfer back), so steady play makes no garbage.
 - Measure with a frame-time probe in Chromium (rAF intervals; `--use-angle=gl` on Linux) and with CDP CPU throttling (6x/20x). Mid-run screenshots stall a frame: don't count those.
 
@@ -59,7 +61,7 @@ The song page offers **Play for score** (mic required) or **Practice** (no judgi
 
 ## Note detector
 
-`crates/core/src/detect.rs`: 4096-point FFT every 512 samples; for each event whose window (`judge::EARLY`/`LATE`) is open it compares the harmonic salience of the expected pitch with the semitones either side (harmonics weighted by how far apart semitones are in bins, so bass notes lean on upper harmonics), requires the input above a tracked noise floor, and a rise over the level just before the window (a ringing note isn't a new hit). Muted/harmonic notes are judged on attack only. `Sensitivity::from_level` maps the leniency slider. Benchmark: `detect_bench` with `synth` (clean take: ~93 % right, 2-6 % wrong-fret at the default) or a decoded recording; check right vs `shift` ±1 (wrong fret), not just the hit rate.
+`crates/core/src/detect.rs`: 4096-point FFT every 512 samples; for each event whose window (`judge::EARLY`/`LATE`) is open it compares the harmonic salience of the expected pitch with the semitones either side (harmonics weighted by how far apart semitones are in bins, so bass notes lean on upper harmonics), requires the input above a tracked noise floor, and a rise over the level just before the window (a ringing note isn't a new hit). Muted/harmonic notes are judged on attack only. A hit is shown the moment the evidence is in (`Judge::hear`) but tallied in chart order when its window closes, so streaks don't depend on overlapping windows; keep the evidence one-way (never from yes back to no) or the two can disagree. Pitches follow the chart's `cent_offset`, and inputs above 48 kHz are averaged down. `Sensitivity::from_level` maps the leniency slider. Benchmark: `detect_bench` with `synth` (clean take: ~93 % right, 2-6 % wrong-fret at the default) or a decoded recording; check right vs `shift` ±1 (wrong fret), not just the hit rate.
 
 ## Testing
 

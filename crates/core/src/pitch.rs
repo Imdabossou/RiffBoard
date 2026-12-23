@@ -2,9 +2,9 @@
 
 /// MIDI note of each open string in standard tuning, lowest string first.
 pub fn base_midis(string_count: usize, bass: bool) -> &'static [i32] {
-    // Same table as the server's scale-degree marks (src/chart.rs).
     match (string_count, bass) {
         (5, true) => &[23, 28, 33, 38, 43],
+        (6, true) => &[23, 28, 33, 38, 43, 48],
         (n, true) if n <= 4 => &[28, 33, 38, 43],
         (7, _) => &[35, 40, 45, 50, 55, 59, 64],
         (8, _) => &[30, 35, 40, 45, 50, 55, 59, 64],

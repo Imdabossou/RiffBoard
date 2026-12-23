@@ -200,6 +200,15 @@ fn f(v: &Value, k: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Longest song a pack can describe, in seconds. Times past it are nonsense
+/// and would overflow later sums.
+const MAX_TIME: f64 = 24.0 * 3600.0;
+
+/// A time of a playable event: within the song.
+fn time(v: &Value, k: &str) -> f64 {
+    f(v, k).clamp(0.0, MAX_TIME)
+}
+
 fn i(v: &Value, k: &str, default: i64) -> i64 {
     match v.get(k) {
         Some(Value::Number(n)) => n
@@ -228,17 +237,17 @@ fn arr<'a>(v: &'a Value, k: &str) -> &'a [Value] {
         .map_or(&[], Vec::as_slice)
 }
 
-fn note(v: &Value, time: f64) -> Note {
+/// `at` is the time for a note that has none of its own (chord notes).
+fn note(v: &Value, at: f64) -> Note {
     let sl = i(v, "sl", -1);
     Note {
         time: v
             .get("t")
             .and_then(Value::as_f64)
-            .filter(|x| x.is_finite())
-            .unwrap_or(time),
+            .map_or(at, |x| x.clamp(0.0, MAX_TIME)),
         string: i(v, "s", 0).clamp(0, 15) as usize,
         fret: i(v, "f", 0).clamp(0, 30) as i32,
-        sustain: f(v, "sus").max(0.0),
+        sustain: time(v, "sus"),
         slide_to: (sl >= 0).then_some(sl.min(30) as i32),
         bend: f(v, "bn"),
         hammer_on: b(v, "ho"),
@@ -318,7 +327,7 @@ impl Chart {
             chords: arr(d, "chords")
                 .iter()
                 .map(|v| {
-                    let t = f(v, "t");
+                    let t = time(v, "t");
                     Chord {
                         time: t,
                         template: i(v, "id", 0).max(0) as usize,
@@ -621,6 +630,31 @@ mod tests {
         assert_eq!(lines[1].words.len(), 2);
         assert_eq!(lines[1].end, 3.0);
         assert_eq!(lines[2].start, 9.0);
+    }
+
+    #[test]
+    fn six_string_bass_is_tuned_as_a_bass() {
+        let mut c = Chart::from_pack(&json!({"name": "Bass", "notes": [{"t": 1, "s": 5, "f": 0}]}));
+        c.finish("bass");
+        assert_eq!(c.string_count, 6);
+        assert_eq!(c.midi(&c.notes[0]), 48, "high C");
+        // A four-string part whose tuning is padded to six is still four.
+        let mut c = Chart::from_pack(&json!({"name": "Bass", "tuning": [0, 0, 0, 0, 0, 0],
+            "notes": [{"t": 1, "s": 0, "f": 0}]}));
+        c.finish("bass");
+        assert_eq!((c.string_count, c.midi(&c.notes[0])), (4, 28));
+    }
+
+    #[test]
+    fn absurd_times_are_kept_in_range() {
+        let mut c = Chart::from_pack(&json!({
+            "notes": [{"t": 1e300, "sus": 1e300}, {"t": -5}],
+            "chords": [{"t": -1e300, "notes": [{"s": 0}]}],
+        }));
+        c.finish("");
+        assert_eq!(c.last_event_time(), MAX_TIME);
+        assert_eq!(c.notes[0].time, 0.0);
+        assert_eq!(c.chords[0].time, 0.0);
     }
 
     #[test]

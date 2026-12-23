@@ -42,6 +42,7 @@ fn main() {
     let mut j = Judge::new(&judged);
     let mut d = Detector::new(48000.0, j.events.len());
     d.sensitivity = Sensitivity::from_level(level);
+    d.cents = judged.cent_offset;
     let t0 = std::time::Instant::now();
     for (k, block) in samples.chunks(1024).enumerate() {
         d.push(block, (k * 1024) as f64 / 48000.0 + offset, &mut j);
@@ -77,7 +78,7 @@ fn synth(chart: &Chart) -> Vec<f32> {
         .iter()
         .chain(chart.chords.iter().flat_map(|c| c.notes.iter()));
     for n in notes {
-        let f0 = riffboard_core::pitch::freq(chart.midi(n) as f64, 0.0);
+        let f0 = riffboard_core::pitch::freq(chart.midi(n) as f64, chart.cent_offset);
         let start = (n.time * sr) as usize;
         let dur = ((n.sustain.max(0.25) + 0.1) * sr) as usize;
         for i in 0..dur.min(len.saturating_sub(start)) {

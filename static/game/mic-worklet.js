@@ -1,5 +1,6 @@
 // Microphone capture for the note detector. Runs on the audio thread: it only
-// copies input into ~21 ms blocks and posts them, stamped with the audio
+// mixes the input to mono, whichever socket of an interface the instrument is
+// in, and copies it into ~21 ms blocks and posts them, stamped with the audio
 // clock, to the page. Blocks are handed back by the page and reused, so
 // steady play creates no garbage.
 const BLOCK = 1024;
@@ -17,7 +18,8 @@ class RiffBoardMic extends AudioWorkletProcessor {
   }
 
   process(inputs) {
-    const ch = inputs[0] && inputs[0][0];
+    const input = inputs[0];
+    const ch = input && input[0];
     if (!ch) return true;
     let i = 0;
     while (i < ch.length) {
@@ -28,7 +30,11 @@ class RiffBoardMic extends AudioWorkletProcessor {
         this.t = currentTime + i / sampleRate;
       }
       const take = Math.min(BLOCK - this.n, ch.length - i);
-      this.buf.set(ch.subarray(i, i + take), this.n);
+      this.buf.set(i || take < ch.length ? ch.subarray(i, i + take) : ch, this.n);
+      for (let c = 1; c < input.length; c++) {
+        const other = input[c];
+        for (let k = 0; k < take; k++) this.buf[this.n + k] += other[i + k];
+      }
       this.n += take;
       i += take;
       if (this.n === BLOCK) {

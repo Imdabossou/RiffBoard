@@ -53,6 +53,10 @@ pub fn clean_name(raw: &str) -> Option<String> {
     if !(1..=NAME_MAX).contains(&n) {
         return None;
     }
+    // Something to tell names (and bans) apart by: not just punctuation.
+    if name_key(&s).is_empty() {
+        return None;
+    }
     s.chars()
         .all(|c| c.is_alphanumeric() || c == '_' || c == ' ' || c == '.' || c == '\'' || c == '-')
         .then_some(s)
@@ -308,7 +312,16 @@ mod tests {
             clean_name("Rif\u{202e}fer\u{200b}").as_deref(),
             Some("Riffer")
         );
-        for bad in ["", " ", "<script>", "\u{202e}", "😀", &"x".repeat(21)] {
+        for bad in [
+            "",
+            " ",
+            "...",
+            "- -",
+            "<script>",
+            "\u{202e}",
+            "😀",
+            &"x".repeat(21),
+        ] {
             assert!(clean_name(bad).is_none(), "{bad:?}");
         }
         assert_eq!(name_key(" Big.Dog_ "), "bigdog");

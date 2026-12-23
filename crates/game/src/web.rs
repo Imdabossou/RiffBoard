@@ -29,6 +29,16 @@ impl Game {
     /// artist, duration, judgeable, first/last event, audio and sections.
     pub fn load(&mut self, chart_json: &str) -> Result<String, JsValue> {
         let chart = Chart::from_json(chart_json).map_err(|e| JsValue::from_str(&e))?;
+        self.renderer
+            .set_extra_glyphs(&crate::scene::extra_glyphs(&chart))?;
+        let first_event = [
+            chart.notes.first().map(|n| n.time),
+            chart.chords.first().map(|c| c.time),
+        ]
+        .into_iter()
+        .flatten()
+        .reduce(f64::min)
+        .unwrap_or(0.0);
         let summary = serde_json::json!({
             "title": chart.title,
             "artist": chart.artist,
@@ -37,8 +47,7 @@ impl Game {
             "arrangement_index": chart.arrangement_index,
             "judgeable": chart.judgeable(),
             "last_event": chart.last_event_time(),
-            "first_event": chart.notes.first().map(|n| n.time).unwrap_or(0.0)
-                .min(chart.chords.first().map(|c| c.time).unwrap_or(f64::MAX)),
+            "first_event": first_event,
             "audio_url": chart.audio_url,
             "stems": chart.stems.iter().map(|s| serde_json::json!({"id": s.id, "url": s.url, "default": s.default})).collect::<Vec<_>>(),
             "sections": chart.sections.iter().map(|s| serde_json::json!({"time": s.time, "name": s.name})).collect::<Vec<_>>(),
@@ -50,6 +59,17 @@ impl Game {
         }
         self.state = Some(st);
         Ok(summary.to_string())
+    }
+
+    /// Sets the graphics up again after the browser lost and restored the
+    /// WebGL context. The game's state is kept; set the backdrop again after.
+    pub fn restore_graphics(&mut self) -> Result<(), JsValue> {
+        self.renderer = Renderer::new(self.renderer.canvas.clone())?;
+        if let Some(s) = &self.state {
+            self.renderer
+                .set_extra_glyphs(&crate::scene::extra_glyphs(&s.chart))?;
+        }
+        Ok(())
     }
 
     /// Shows `img` (loaded, same-origin) blurred and darkened behind the highway.
@@ -165,15 +185,11 @@ impl Game {
         ]
     }
 
-    /// Judges every remaining event as a miss (end of a run).
+    /// Judges every event still open (end of a run).
     pub fn finish(&mut self) {
         if let Some(s) = &mut self.state {
             if s.detector.is_some() {
-                for i in 0..s.judge.events.len() {
-                    if s.judge.events[i].result.is_none() {
-                        s.judge.record(i, false);
-                    }
-                }
+                s.judge.close();
             }
             s.judge.fresh.clear();
         }

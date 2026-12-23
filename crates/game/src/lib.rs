@@ -62,6 +62,7 @@ impl State {
     pub fn enable_mic(&mut self, sample_rate: f64) {
         let mut d = Detector::new(sample_rate, self.judge.events.len());
         d.sensitivity = Sensitivity::from_level(self.sensitivity);
+        d.cents = self.chart.cent_offset;
         self.detector = Some(d);
     }
 
@@ -83,16 +84,19 @@ impl State {
     fn absorb(&mut self) {
         for i in self.judge.fresh.drain(..) {
             let e = &self.judge.events[i];
-            let hit = e.result == Some(true);
+            let shown = e.shown();
+            let hit = shown == Some(true);
+            // The burst starts when the note is heard, not back when it was due.
+            let at = e.time.max(self.last_t);
             let strings = self.chart.string_count;
             let a = self.chart.anchor_at(e.time);
             if e.is_chord {
-                self.chord_res[e.index] = e.result;
+                self.chord_res[e.index] = shown;
                 if hit {
                     for n in &self.chart.chords[e.index].notes {
                         push_effect(
                             &mut self.effects,
-                            e.time,
+                            at,
                             n.fret,
                             n.string,
                             strings,
@@ -103,12 +107,12 @@ impl State {
                     }
                 }
             } else {
-                self.note_res[e.index] = e.result;
+                self.note_res[e.index] = shown;
                 if hit {
                     let n = &self.chart.notes[e.index];
                     push_effect(
                         &mut self.effects,
-                        e.time,
+                        at,
                         n.fret,
                         n.string,
                         strings,
@@ -254,6 +258,29 @@ fn push_effect(
 mod tests {
     use super::*;
     use riffboard_core::chart::Note;
+
+    #[test]
+    fn bursts_start_when_the_note_is_heard() {
+        let mut s = State::new(Chart {
+            string_count: 4,
+            bass: true,
+            notes: vec![Note {
+                time: 1.0,
+                fret: 3,
+                ..Note::default()
+            }],
+            ..Chart::default()
+        });
+        s.build(1.1, 1280.0, 720.0, 1.0);
+        s.judge.hear(0);
+        s.absorb();
+        assert_eq!(s.note_res[0], Some(true));
+        assert_eq!(s.effects[0].t, 1.1);
+        // Counting it later doesn't show it twice.
+        s.judge.record(0, true);
+        s.absorb();
+        assert_eq!(s.effects.len(), 1);
+    }
 
     #[test]
     fn seek_reopens_and_camera_follows() {

@@ -19,6 +19,16 @@ pub struct Event {
     pub is_chord: bool,
     /// `None` until judged.
     pub result: Option<bool>,
+    /// Already heard while its window is still open: a hit to show at once.
+    /// It is counted when the window closes, so events are tallied in order.
+    pub heard: bool,
+}
+
+impl Event {
+    /// What to show for this event right now.
+    pub fn shown(&self) -> Option<bool> {
+        self.result.or(self.heard.then_some(true))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43,7 +53,8 @@ impl Tally {
 pub struct Judge {
     pub events: Vec<Event>,
     pub tally: Tally,
-    /// Events judged since the caller last drained this (for hit effects).
+    /// Events whose [`Event::shown`] changed since the caller last drained
+    /// this (for hit effects). Each event appears once.
     pub fresh: Vec<usize>,
 }
 
@@ -60,6 +71,7 @@ impl Judge {
                 index: i,
                 is_chord: false,
                 result: None,
+                heard: false,
             })
             .chain(chart.chords.iter().enumerate().map(|(i, c)| {
                 let mut midis: Vec<i32> = c
@@ -77,6 +89,7 @@ impl Judge {
                     index: i,
                     is_chord: true,
                     result: None,
+                    heard: false,
                 }
             }))
             .collect();
@@ -88,7 +101,25 @@ impl Judge {
         }
     }
 
-    /// Records the result of event `i` (once).
+    /// Marks event `i` as heard, to be counted as a hit when its window closes.
+    pub fn hear(&mut self, i: usize) {
+        if let Some(e) = self.events.get_mut(i)
+            && e.shown().is_none()
+        {
+            e.heard = true;
+            self.fresh.push(i);
+        }
+    }
+
+    /// Judges everything still open (the end of a run): heard events are
+    /// hits, the rest misses.
+    pub fn close(&mut self) {
+        for i in 0..self.events.len() {
+            self.record(i, self.events[i].heard);
+        }
+    }
+
+    /// Records the result of event `i` (once). An event already heard is a hit.
     pub fn record(&mut self, i: usize, hit: bool) {
         let Some(e) = self.events.get_mut(i) else {
             return;
@@ -96,8 +127,11 @@ impl Judge {
         if e.result.is_some() {
             return;
         }
+        let hit = hit || e.heard;
         e.result = Some(hit);
-        self.fresh.push(i);
+        if !e.heard {
+            self.fresh.push(i);
+        }
         let t = &mut self.tally;
         if hit {
             t.hits += 1;
@@ -114,6 +148,7 @@ impl Judge {
         for e in &mut self.events {
             if e.time + LATE >= t {
                 e.result = None;
+                e.heard = false;
             }
         }
         self.tally.streak = 0;
@@ -130,9 +165,9 @@ impl Judge {
         let mut chords = vec![None; chart.chords.len()];
         for e in &self.events {
             if e.is_chord {
-                chords[e.index] = e.result;
+                chords[e.index] = e.shown();
             } else {
-                notes[e.index] = e.result;
+                notes[e.index] = e.shown();
             }
         }
         (notes, chords)
@@ -208,5 +243,36 @@ mod tests {
         j.reopen_from(1.4);
         assert_eq!(j.events[1].result, None);
         assert_eq!(j.events[0].result, Some(true));
+    }
+
+    #[test]
+    fn heard_events_show_at_once_and_count_in_order() {
+        let chart = Chart {
+            string_count: 4,
+            bass: true,
+            notes: [1.0, 1.1, 1.2]
+                .map(|time| Note {
+                    time,
+                    ..Note::default()
+                })
+                .to_vec(),
+            ..Chart::default()
+        };
+        let mut j = Judge::new(&chart);
+        // The second note is heard while the first is still open.
+        j.hear(1);
+        j.hear(1);
+        assert_eq!(j.fresh, vec![1]);
+        assert_eq!(j.result_map(&chart).0, vec![None, Some(true), None]);
+        assert_eq!(j.tally, Tally::default(), "not counted yet");
+        // The first turns out missed, which must not break the second's streak.
+        j.record(0, false);
+        j.record(1, false); // heard, so still a hit
+        assert_eq!(j.fresh, vec![1, 0], "shown once each");
+        assert_eq!((j.tally.hits, j.tally.misses, j.tally.streak), (1, 1, 1));
+        j.hear(2);
+        j.close();
+        assert_eq!((j.tally.hits, j.tally.misses), (2, 1));
+        assert_eq!(j.tally.best_streak, 2);
     }
 }
